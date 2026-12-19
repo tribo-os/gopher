@@ -6,7 +6,9 @@ const apiRoot = inTribo
   ? (await import('/paje-ui/js/core/TriboOrigin.js')).apiUrl('/api/apps/' + ID)
   : location.origin + '/api';
 const $ = id => document.getElementById(id);
-const state = {servers: [], files: [], history: [], current: null, server: null};
+const state = {servers: [], files: [], history: [], position: -1, current: null, server: null};
+let reading = false;
+const typeLabels = {'0': 'Texto', '1': 'Pasta', '7': 'Busca', '9': 'Arquivo', I: 'Imagem', g: 'Imagem', ';': 'Vídeo', h: 'Web'};
 let monaco;
 let previewTimer;
 const videoPattern = /\.(?:mp4|webm|ogv)(?:$|[?#])/i;
@@ -49,7 +51,6 @@ async function run(control, busy, job) {
     return false;
   } finally {
     if (control) control.disabled = false;
-    $('back').disabled = state.history.length < 2;
   }
 }
 
@@ -111,12 +112,84 @@ function getMedia(value, publicationFolder = null) {
   return null;
 }
 
-function renderReader(markdown, title) {
-  $('article-title').textContent = title;
-  $('article-preview').innerHTML = renderMarkdown(markdown, getMedia);
-  if (!$('article-preview').childNodes.length) $('article-preview').append(element('p', 'Nenhum resultado.'));
-  $('source-text').textContent = markdown;
-  $('markdown-source').hidden = !markdown;
+function renderItems(items) {
+  const list = element('ul');
+  list.className = 'gopher-menu';
+  for (const item of items) {
+    const row = element('li');
+    const link = element('a');
+    const name = element('span');
+    const type = element('span', typeLabels[item.type]);
+    const title = element('strong', item.label);
+    type.className = 'type';
+    name.className = 'menu-name';
+    name.append(title, element('small', item.host));
+    const arrow = element('span', item.type === 'h' ? '↗' : '›');
+    arrow.className = 'arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    link.href = item.url;
+    if (item.type === 'h') {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    link.append(type, name, arrow);
+    row.append(link);
+    list.append(row);
+  }
+  return list;
+}
+
+const startPage = {title: 'Explorar servidores', response: {kind: 'menu', items: [
+  {type: '1', host: 'gopher.floodgap.com', label: 'Diretório de servidores do Floodgap', url: 'gopher://gopher.floodgap.com/1/world'},
+  {type: '1', host: 'gopher.floodgap.com', label: 'Veronica-2', url: 'gopher://gopher.floodgap.com/1/v2'}
+]}};
+
+function updateNavigation() {
+  $('back').disabled = reading || state.position <= 0;
+  $('forward').disabled = reading || state.position >= state.history.length - 1;
+  $('open-address').disabled = reading;
+  $('home').disabled = reading || state.history[state.position] === startPage;
+}
+
+function readerMessage(message = '') {
+  $('reader-message').textContent = message;
+  $('reader-message').hidden = !message;
+}
+
+function showPage(page, push = true) {
+  if (push) {
+    state.history.splice(state.position + 1);
+    state.history.push(page);
+    if (state.history.length > 18) state.history.shift();
+    state.position = state.history.length - 1;
+  }
+  state.current = page.url || null;
+  $('address').value = state.current || '';
+  $('article-title').textContent = page.title;
+  $('location').textContent = page.host || '';
+  const response = page.response;
+  const isMenu = response.kind === 'menu';
+  const notes = isMenu && response.notes;
+  $('menu-list').replaceChildren();
+  $('menu-notes').open = false;
+  $('menu-notes').hidden = !notes;
+  $('menu-note-text').textContent = notes || '';
+  $('article-preview').hidden = isMenu;
+  $('article-preview').replaceChildren();
+  $('source-text').textContent = response.content || '';
+  $('markdown-source').open = false;
+  $('markdown-source').hidden = isMenu || !response.content;
+  if (isMenu) {
+    $('menu-list').append(response.items.length
+      ? renderItems(response.items)
+      : element('p', notes || 'Nenhum item encontrado.'));
+    if (!response.items.length) $('menu-notes').hidden = true;
+  } else {
+    $('article-preview').innerHTML = renderMarkdown(response.content || '', getMedia);
+  }
+  readerMessage();
+  refreshServers();
+  updateNavigation();
 }
 
 function cacheLabel(source) {
@@ -133,70 +206,110 @@ async function refreshCache() {
 function refreshServers(servers = state.servers) {
   state.servers = servers;
   const filter = $('filter').value.trim().toLocaleLowerCase();
+  const visible = servers.filter(server => `${server.title} ${server.host}`.toLocaleLowerCase().includes(filter));
+  $('server-count').textContent = filter ? `${visible.length}/${servers.length}` : servers.length || '';
   $('servers').replaceChildren();
-  for (const server of servers) {
-    if (filter && !`${server.title} ${server.host}`.toLocaleLowerCase().includes(filter)) continue;
+  let current;
+  if (state.current) current = parseAddress(state.current);
+  for (const server of visible) {
     const item = element('li');
     const button = element('button');
     button.type = 'button';
-    button.append(element('strong', server.title), element('small', `${server.host}:${server.port} · ${server.source}`));
-    button.onclick = () => navigate(addressFor(server.host, server.port));
+    if (current?.host === server.host && current.port === server.port) button.setAttribute('aria-current', 'true');
+    button.append(element('strong', server.title), element('small',
+      server.source === 'Favorito' ? `★ ${server.host}:${server.port}` : `${server.host}:${server.port}`));
+    button.onclick = () => navigate(addressFor(server.host, server.port, '1', server.selector), server.title);
     item.append(button);
     $('servers').append(item);
   }
-  if (!$('servers').children.length) {
-    $('servers').append(element('li', filter ? 'Nenhum servidor encontrado.' : 'Importe servidores públicos ou salve um endereço.'));
+  if (!visible.length) $('servers').append(element('li', filter ? 'Nenhum servidor encontrado.' : 'Carregando servidores…'));
+}
+
+function searchTerm(title) {
+  const dialog = $('search-dialog');
+  if (dialog.open) return Promise.resolve('');
+  $('server-search-title').textContent = title;
+  $('server-search-query').value = '';
+  dialog.returnValue = '';
+  dialog.showModal();
+  $('server-search-query').focus();
+  return new Promise(resolve => dialog.addEventListener('close', () => {
+    resolve(dialog.returnValue === 'search' ? $('server-search-query').value.trim() : '');
+  }, {once: true}));
+}
+
+async function openPage(waiting, load) {
+  if (reading) return;
+  reading = true;
+  readerMessage(waiting);
+  updateNavigation();
+  try {
+    const page = await load();
+    showPage(page);
+    if (matchMedia('(max-width: 730px)').matches) $('article-title').scrollIntoView({block: 'start'});
+    notice(cacheLabel(page.response.source) || '');
+    void request('/directory').then(refreshServers).catch(() => {});
+    void refreshCache().catch(() => {});
+  } catch (error) {
+    readerMessage(error.message);
+  } finally {
+    reading = false;
+    updateNavigation();
   }
 }
 
-async function navigate(value, record = true) {
+async function navigate(value, title) {
   let address;
   try { address = parseAddress(value); }
-  catch (error) { notice(error.message); return false; }
-  if (address.item_type === '7' && !address.selector.includes('\t')) {
-    const term = prompt('O que você quer buscar neste servidor?')?.trim();
-    if (!term) return false;
-    address.selector += '\t' + term;
+  catch (error) { readerMessage(error.message); return; }
+  if (address.item_type === '7' && !address.selector.includes('	')) {
+    const term = await searchTerm(title || 'Buscar em ' + address.host);
+    if (!term) return;
+    address.selector += '	' + term;
   }
-  const canonical = addressFor(address.host, address.port, address.item_type, address.selector);
-  return run($('address-form').querySelector('button:not([type])'), 'Abrindo ' + address.host + '…', async () => {
-    const response = await request('/browse', {method: 'POST', body: address});
-    if (record && state.history.at(-1) !== canonical) state.history.push(canonical);
-    state.current = canonical;
-    $('address').value = canonical;
-    renderReader(response.content, address.host);
-    notice(cacheLabel(response.source));
-    await Promise.allSettled([request('/directory').then(refreshServers), refreshCache()]);
-  });
+  const url = addressFor(address.host, address.port, address.item_type, address.selector);
+  return openPage('Abrindo ' + address.host + '…', async () => ({
+    url, host: address.host, title: title || address.host,
+    response: await request('/browse', {method: 'POST', body: address}),
+  }));
 }
 
 $('address-form').addEventListener('submit', event => { event.preventDefault(); navigate($('address').value); });
-$('back').onclick = async () => {
-  if (state.history.length < 2) return;
-  const previous = state.history.at(-2);
-  if (await navigate(previous, false)) state.history.pop();
-  $('back').disabled = state.history.length < 2;
-};
-$('article-preview').addEventListener('click', event => {
-  const link = event.target.closest('a[href^="gopher:"]');
-  if (!link) return;
-  event.preventDefault();
-  navigate(link.getAttribute('href'));
-});
+$('home').onclick = () => showPage(startPage);
+$('back').onclick = () => showPage(state.history[--state.position], false);
+$('forward').onclick = () => showPage(state.history[++state.position], false);
+$('cancel-search').onclick = () => $('search-dialog').close();
+$('article-preview').addEventListener('error', event => {
+  if (event.target.matches('img, video')) readerMessage('Formato indisponível para prévia ou mídia inacessível.');
+}, true);
+for (const pane of ['menu-list', 'article-preview']) {
+  $(pane).addEventListener('click', event => {
+    const link = event.target.closest('a[href^="gopher:"]');
+    if (!link) return;
+    event.preventDefault();
+    navigate(link.getAttribute('href'), link.querySelector('strong')?.textContent || link.textContent);
+  });
+}
 $('filter').oninput = () => refreshServers();
 $('favorite').onclick = () => run($('favorite'), 'Salvando servidor…', async () => {
   const typed = $('address').value.trim();
   if (!typed && !state.current) throw Error('Informe o endereço do servidor.');
-  const {host, port} = parseAddress(typed || state.current);
-  refreshServers(await request('/directory/favorite', {method: 'POST', body: {host, port}}));
+  const {host, port, item_type, selector} = parseAddress(typed || state.current);
+  const body = {host, port, title: state.servers.find(server => server.host === host && server.port === port)?.title};
+  if (item_type === '1') body.selector = selector;
+  refreshServers(await request('/directory/favorite', {method: 'POST', body}));
   notice('Servidor salvo.');
 });
-$('sync-directory').onclick = () => run($('sync-directory'), 'Importando o diretório do Floodgap…', async () => {
-  const result = await request('/directory/sync', {method: 'POST'});
-  refreshServers(result.servers);
-  await refreshCache();
-  notice(`${result.count} endereços no diretório do Floodgap · ${cacheLabel(result.source)}`);
-});
+function syncDirectory() {
+  return run($('sync-directory'), 'Atualizando a lista do Floodgap…', async () => {
+    const result = await request('/directory/sync', {method: 'POST'});
+    refreshServers(result.servers);
+    await refreshCache();
+    notice(result.count ? `${result.count} servidores na lista do Floodgap · ${cacheLabel(result.source)}`
+      : 'A lista do Floodgap veio vazia. Os servidores salvos continuam disponíveis.');
+  });
+}
+$('sync-directory').onclick = syncDirectory;
 $('clear-cache').onclick = () => {
   if (!confirm('Limpar o cache local de leitura?')) return;
   run($('clear-cache'), 'Limpando cache…', async () => {
@@ -207,12 +320,12 @@ $('clear-cache').onclick = () => {
 };
 $('search-form').onsubmit = event => {
   event.preventDefault();
-  run($('search-form').querySelector('button'), 'Consultando Veronica-2…', async () => {
-    const response = await request('/search', {method: 'POST', body: {query: $('query').value}});
-    renderReader(response.content, 'Resultados da Veronica-2');
-    await refreshCache();
-    notice(cacheLabel(response.source));
-  });
+  const query = $('query').value.trim();
+  if (!query) return;
+  openPage('Consultando Veronica-2…', async () => ({
+    title: 'Resultados para ' + query, host: 'Veronica-2',
+    response: await request('/search', {method: 'POST', body: {query}}),
+  }));
 };
 
 function editorValue() { return monaco ? monaco.getValue() : $('editor-text').value; }
@@ -368,4 +481,9 @@ for (const button of document.querySelectorAll('[data-mode]')) {
   };
 }
 
-Promise.all([request('/directory').then(refreshServers), refreshCache()]).catch(error => notice(error.message));
+showPage(startPage);
+request('/directory').then(servers => {
+  refreshServers(servers);
+  if (!servers.some(server => server.source === 'Floodgap' && server.host !== 'gopher.floodgap.com')) void syncDirectory();
+}).catch(error => notice(error.message));
+void refreshCache().catch(error => notice(error.message));

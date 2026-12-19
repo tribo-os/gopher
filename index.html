@@ -19,15 +19,17 @@
   <main>
     <section id="reader" aria-label="Leitor">
       <form id="address-form" class="address">
+        <button type="button" id="home">Início</button>
         <button type="button" id="back" aria-label="Voltar" title="Voltar" disabled>←</button>
+        <button type="button" id="forward" aria-label="Avançar" title="Avançar" disabled>→</button>
         <label class="sr-only" for="address">Endereço Gopher</label>
         <input id="address" type="text" placeholder="gopher://servidor/1" required spellcheck="false">
-        <button>Abrir</button>
+        <button id="open-address">Abrir</button>
         <button type="button" id="favorite" title="Salvar servidor" aria-label="Salvar servidor">☆</button>
       </form>
       <div class="reading">
         <aside class="directory" aria-labelledby="directory-title">
-          <div class="heading"><h2 id="directory-title">Servidores</h2><button id="sync-directory" type="button">Importar</button></div>
+          <div class="heading"><h2 id="directory-title">Servidores <span id="server-count"></span></h2><button id="sync-directory" type="button">Atualizar lista</button></div>
           <label class="sr-only" for="filter">Filtrar servidores</label>
           <input id="filter" type="search" placeholder="Filtrar servidores">
           <ul id="servers"></ul>
@@ -38,14 +40,17 @@
         </aside>
         <section class="surface article" aria-labelledby="article-title">
           <div class="heading">
-            <h1 id="article-title">Leitor Gopher</h1>
+            <div><h1 id="article-title">Explorar servidores</h1><p id="location"></p></div>
             <form id="search-form" class="search">
               <label class="sr-only" for="query">Buscar com Veronica-2</label>
               <input id="query" type="search" placeholder="Buscar na Veronica-2" required maxlength="250">
               <button>Buscar</button>
             </form>
           </div>
-          <article id="article-preview" class="markdown"><p>Abra um servidor ou informe um endereço Gopher.</p></article>
+          <div id="reader-message" role="status" aria-live="polite" hidden></div>
+          <div id="menu-list"></div>
+          <article id="article-preview" class="markdown" hidden></article>
+          <details id="menu-notes" hidden><summary>Informações do servidor</summary><pre id="menu-note-text"></pre></details>
           <details id="markdown-source" hidden><summary>Ver Markdown</summary><pre id="source-text"></pre></details>
         </section>
       </div>
@@ -90,6 +95,14 @@
       </div>
     </section>
   </main>
+  <dialog id="search-dialog" aria-labelledby="server-search-title">
+    <form id="server-search-form" method="dialog">
+      <h2 id="server-search-title">Buscar neste servidor</h2>
+      <label for="server-search-query">Termo de busca</label>
+      <input id="server-search-query" required maxlength="250" type="search">
+      <div><button type="button" id="cancel-search">Cancelar</button> <button value="search">Buscar</button></div>
+    </form>
+  </dialog>
   <footer id="status" role="status" aria-live="polite"></footer>
   <script type="module" src="./studio.js"></script>
 </body>

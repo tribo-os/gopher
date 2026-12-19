@@ -1,7 +1,10 @@
 # Gopher Studio
 
-O Leitor abre endereços Gopher, consulta a Veronica-2 e importa o diretório público
-do Floodgap. O diretório guarda um registro por host e porta. O cache guarda o
+O Leitor abre endereços Gopher e apresenta pastas, documentos, buscas e mídias
+como itens clicáveis. A busca Veronica-2 abre no mesmo leitor, com histórico de
+navegação. A lista inicial tem servidores públicos sugeridos, e o app importa
+automaticamente o catálogo de servidores do Floodgap. O diretório guarda um
+registro por host e porta, com o seletor anunciado. O cache guarda o
 conteúdo por host, porta e seletor por 24 horas. Se o servidor estiver
 indisponível, a leitura pode aproveitar uma cópia anterior. Limpar o cache
 preserva o diretório, os favoritos e a publicação.

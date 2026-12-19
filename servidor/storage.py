@@ -29,6 +29,9 @@ def database():
             db.execute('''CREATE TABLE IF NOT EXISTS servers (
                 host TEXT NOT NULL, port INTEGER NOT NULL, title TEXT NOT NULL,
                 source TEXT NOT NULL, visited_at INTEGER, PRIMARY KEY(host, port))''')
+            db.execute('''CREATE TABLE IF NOT EXISTS entrypoints (
+                host TEXT NOT NULL, port INTEGER NOT NULL, selector TEXT NOT NULL,
+                PRIMARY KEY(host, port))''')
             db.execute('''CREATE TABLE IF NOT EXISTS cache (
                 host TEXT NOT NULL, port INTEGER NOT NULL, selector TEXT NOT NULL,
                 saved_at INTEGER NOT NULL, content BLOB NOT NULL, PRIMARY KEY(host, port, selector))''')
@@ -71,11 +74,12 @@ def clear_cache():
     return stats()
 
 
-def remember(host, port, title, source, *, visited=False):
-    remember_many([(host, port, title, source, int(time.time()) if visited else None)])
+def remember(host, port, title, source, *, visited=False, selector=None):
+    remember_many([(host, port, title, source, int(time.time()) if visited else None, selector)])
 
 
 def remember_many(rows):
+    rows = list(rows)
     with database() as db:
         db.executemany('''INSERT INTO servers VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(host, port) DO UPDATE SET
@@ -85,11 +89,18 @@ def remember_many(rows):
                 source=CASE WHEN servers.source='Favorito' THEN servers.source
                     WHEN excluded.source IN ('Floodgap', 'Favorito') THEN excluded.source ELSE servers.source END,
                 visited_at=COALESCE(excluded.visited_at, servers.visited_at)''',
-                       rows)
+                       (row[:5] for row in rows))
+        db.executemany('''INSERT INTO entrypoints VALUES (?, ?, ?)
+            ON CONFLICT(host, port) DO UPDATE SET selector=excluded.selector
+            WHERE (SELECT source FROM servers WHERE host=excluded.host AND port=excluded.port)!='Favorito'
+               OR ?='Favorito' ''',
+                       ((host, port, selector, source) for host, port, _, source, _, selector in rows
+                        if selector is not None))
 
 
 def directory():
     with database() as db:
         db.row_factory = sqlite3.Row
-        return [dict(row) for row in db.execute('''SELECT * FROM servers
+        return [dict(row) for row in db.execute('''SELECT servers.*, COALESCE(entrypoints.selector, '') AS selector
+            FROM servers LEFT JOIN entrypoints USING(host, port)
             ORDER BY source='Favorito' DESC, visited_at DESC, title COLLATE NOCASE''')]

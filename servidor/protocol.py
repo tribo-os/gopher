@@ -38,14 +38,14 @@ def public_address(address):
     return address.is_global and not address.is_multicast and '%' not in str(address)
 
 
-def fetch(host, port, selector, limit):
+def fetch(host, port, selector, limit, timeout=NETWORK_TIMEOUT):
     if any(char in selector for char in ('\r', '\n', '\0')) or selector.count('\t') > 1:
         raise ValueError('Seletor Gopher inválido.')
     request = selector.encode('utf-8') + b'\r\n'
     if len(request) > 4096:
         raise ValueError('Seletor Gopher longo demais.')
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    deadline = time.monotonic() + NETWORK_TIMEOUT
+    deadline = time.monotonic() + timeout
     last_error = None
     for family, socket_type, proto, _, endpoint in addresses:
         if not public_address(ipaddress.ip_address(endpoint[0])):
@@ -72,6 +72,8 @@ def fetch(host, port, selector, limit):
                 content.extend(block)
                 if len(content) > limit:
                     raise ValueError('O item excedeu o limite de prévia do Gopher Studio.')
+                if limit == MAX_TEXT and content.endswith((b'\n.\r\n', b'\n.\n')):
+                    return bytes(content)
     if last_error is not None:
         raise last_error
     raise ValueError('O endereço não resolve para um servidor público.')

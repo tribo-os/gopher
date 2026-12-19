@@ -9,6 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 import time
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -19,7 +20,14 @@ from servidor import protocol, storage
 
 router = APIRouter()
 DIRECTORY_HOST = 'gopher.floodgap.com'
-DIRECTORY_SELECTOR = '/world'
+DIRECTORY_SELECTOR = '/new'
+RECOMMENDED = (
+    (DIRECTORY_HOST, 'Floodgap Systems'),
+    ('sdf.org', 'SDF Gopherspace'),
+    ('tilde.club', 'Tilde Club'),
+    ('tilde.town', 'Tilde Town'),
+    ('circumlunar.space', 'Circumlunar Space'),
+)
 READ_LOCK = Lock()
 PUBLISH_LOCK = Lock()
 SERVER_LOCK = Lock()
@@ -40,6 +48,7 @@ class Browse(Address):
 
 class Favorite(Address):
     title: str = Field(default='', max_length=140)
+    selector: str | None = Field(default=None, max_length=4096)
 
 
 class Search(BaseModel):
@@ -82,7 +91,8 @@ def read_remote(host, port, selector, limit):
         if cached and time.time() - cached[1] < storage.CACHE_SECONDS:
             return cached[0], 'cache'
         try:
-            data = protocol.fetch(host, port, selector, limit)
+            timeout = 11 if host == DIRECTORY_HOST and selector.startswith('/v2/vs') else protocol.NETWORK_TIMEOUT
+            data = protocol.fetch(host, port, selector, limit, timeout)
         except (OSError, ValueError) as error:
             if cached:
                 return cached[0], 'cache-offline'
@@ -92,27 +102,30 @@ def read_remote(host, port, selector, limit):
 
 
 def menu_document(data, host, port):
-    lines = []
+    items, notes = [], []
     for item in protocol.menu(data, host, port):
-        label = re.sub(r'([\\\[\]!*_`])', r'\\\1', item['label'].replace('\0', ''))[:320]
+        label = item['label'].replace('\0', '')[:320]
         kind = item['type']
         if kind == 'i':
-            lines.append(label)
-            continue
-        if kind == 'h' and item['selector'].startswith('URL:'):
-            target = item['selector'][4:].replace(' ', '%20').replace(')', '%29').replace('(', '%28')
-            if target.startswith(('https://', 'http://')):
-                lines.append(f'- [{label}]({target})')
-            continue
-        if kind not in {'0', '1', '7', '9', 'I', 'g', ';'}:
+            if not label.startswith('gopher://'):
+                notes.append(label)
             continue
         try:
-            host_name = protocol.hostname(item['host'])
+            if kind == 'h' and item['selector'].startswith('URL:'):
+                url = item['selector'][4:]
+                parsed = urlsplit(url)
+                if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username:
+                    continue
+                host_name = parsed.hostname
+            elif kind in {'0', '1', '7', '9', 'I', 'g', ';'}:
+                host_name = protocol.hostname(item['host'])
+                url = protocol.uri(host_name, item['port'], kind, item['selector'])
+            else:
+                continue
         except (UnicodeError, ValueError):
             continue
-        target = protocol.uri(host_name, item['port'], kind, item['selector'])
-        lines.append(f'- [{label}]({target})')
-    return '\n'.join(lines)[:480_000]
+        items.append({'label': label.strip() or host_name, 'type': kind, 'host': host_name, 'url': url})
+    return {'kind': 'menu', 'items': items, 'notes': '\n'.join(notes).strip()}
 
 
 @router.post('/browse')
@@ -126,9 +139,10 @@ def browse(request: Browse):
         return {'kind': 'media', 'content': f'![{label}]({preview})', 'source': 'prévia'}
     data, source = read_remote(host, request.port, request.selector, protocol.MAX_TEXT)
     storage.remember(host, request.port, host, 'Visitado', visited=True)
-    kind = 'menu' if request.item_type in {'1', '7'} else 'text'
-    content = menu_document(data, host, request.port) if kind == 'menu' else protocol.text_item(data)
-    return {'kind': kind, 'content': content, 'source': source}
+    document = menu_document(data, host, request.port) if request.item_type in {'1', '7'} else {
+        'kind': 'text', 'content': protocol.text_item(data)
+    }
+    return {**document, 'source': source}
 
 
 @router.post('/search')
@@ -138,22 +152,19 @@ def search(request: Search):
         raise HTTPException(400, 'Digite um termo para pesquisar.')
     selector = '/v2/vs\t' + term
     data, source = read_remote(DIRECTORY_HOST, 70, selector, protocol.MAX_TEXT)
-    return {'content': menu_document(data, DIRECTORY_HOST, 70), 'source': source}
+    return {**menu_document(data, DIRECTORY_HOST, 70), 'source': source}
 
 
 @router.get('/directory')
 def directory():
-    entries = storage.directory()
-    if not entries:
-        storage.remember(DIRECTORY_HOST, 70, 'Floodgap Systems', 'Floodgap')
-        entries = storage.directory()
-    return entries
+    storage.remember_many((host, 70, title, 'Sugestão', None, None) for host, title in RECOMMENDED)
+    return storage.directory()
 
 
 @router.post('/directory/favorite')
 def favorite(request: Favorite):
     host = address(request.host)
-    storage.remember(host, request.port, request.title.strip() or host, 'Favorito')
+    storage.remember(host, request.port, request.title.strip() or host, 'Favorito', selector=request.selector)
     return storage.directory()
 
 
@@ -168,10 +179,10 @@ def sync_directory():
             host = protocol.hostname(item['host'])
         except (UnicodeError, ValueError):
             continue
-        if host == DIRECTORY_HOST and item['selector']:
+        if host == DIRECTORY_HOST:
             continue
         key = (host, item['port'])
-        found.setdefault(key, (*key, item['label'].strip()[:140] or host, 'Floodgap', None))
+        found.setdefault(key, (*key, item['label'].strip()[:140] or host, 'Floodgap', None, item['selector']))
     storage.remember_many(found.values())
     return {'count': len(found), 'source': source, 'servers': storage.directory()}
 
