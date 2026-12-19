@@ -221,7 +221,7 @@ function renderPublication(page) {
   const response = page.response;
   const mediaForPage = value => {
     const filename = publicationReference(page.selector, value);
-    return filename ? {url: endpoint('/publication/media', {filename}), credentials: true,
+    return filename ? {url: endpoint('/publication/media', {filename: filename.slice(1)}), credentials: true,
       video: videoPattern.test(filename)} : getMedia(value, '');
   };
   const linkForPage = value => {
