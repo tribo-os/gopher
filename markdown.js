@@ -2,7 +2,7 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const VIDEO = /\.(?:mp4|webm|ogv)(?:$|[?#])/i;
 
-function inline(source, mediaUrl) {
+function inline(source, mediaUrl, localLink) {
   const pattern = /\\(.)|(!?)\[((?:\\.|[^\]\\])*)\]\(([^\s)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
   let html = '';
   let position = 0;
@@ -26,13 +26,16 @@ function inline(source, mediaUrl) {
         }
       } else if (/^(?:gopher|https?):\/\//i.test(target)) {
         html += `<a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-      } else html += label;
+      } else {
+        const link = localLink?.(target);
+        html += link ? `<a href="${escapeHtml(link)}">${label}</a>` : label;
+      }
     }
   }
   return html + escapeHtml(source.slice(position));
 }
 
-export function renderMarkdown(markdown, mediaUrl) {
+export function renderMarkdown(markdown, mediaUrl, localLink) {
   const html = [];
   let list = null;
   let code = null;
@@ -53,7 +56,7 @@ export function renderMarkdown(markdown, mediaUrl) {
     if (item) {
       const kind = item[1] ? 'ul' : 'ol';
       if (kind !== list) { closeList(); html.push(`<${kind}>`); list = kind; }
-      html.push('<li>' + inline(item[3], mediaUrl) + '</li>');
+      html.push('<li>' + inline(item[3], mediaUrl, localLink) + '</li>');
       continue;
     }
     closeList();
@@ -61,10 +64,10 @@ export function renderMarkdown(markdown, mediaUrl) {
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      html.push(`<h${level}>${inline(heading[2], mediaUrl)}</h${level}>`);
-    } else if (line.startsWith('>')) html.push('<blockquote>' + inline(line.replace(/^>\s?/, ''), mediaUrl) + '</blockquote>');
+      html.push(`<h${level}>${inline(heading[2], mediaUrl, localLink)}</h${level}>`);
+    } else if (line.startsWith('>')) html.push('<blockquote>' + inline(line.replace(/^>\s?/, ''), mediaUrl, localLink) + '</blockquote>');
     else if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) html.push('<hr>');
-    else html.push('<p>' + inline(line, mediaUrl) + '</p>');
+    else html.push('<p>' + inline(line, mediaUrl, localLink) + '</p>');
   }
   closeList();
   if (code) closeCode();

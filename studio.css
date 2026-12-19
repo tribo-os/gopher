@@ -77,6 +77,9 @@ dialog::backdrop { background: #080d0dbb; }
 #server-form label { display: flex; align-items: center; gap: .45rem; }
 #port { width: 6.6rem; }
 #server-state { color: var(--accent); overflow-wrap: anywhere; }
+#server-addresses { display: flex; flex-wrap: wrap; gap: .85rem 1.5rem; margin: .85rem 0 0; }
+#server-addresses dt { color: var(--muted); font-size: .82rem; }
+#server-addresses dd { margin: 0; overflow-wrap: anywhere; }
 .editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 1rem; gap: .9rem; }
 .editor-panel, .preview-panel { min-width: 0; }
 .editor-panel > label { display: block; font-weight: 700; margin-bottom: .35rem; }

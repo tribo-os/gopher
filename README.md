@@ -12,7 +12,10 @@ preserva o diretório, os favoritos e a publicação.
 Na aba **Servidor**, escreva uma página ou use **Adicionar mídia**, salve e
 inicie o serviço. A porta inicial é 7070 e o acesso inicial é pelo próprio
 computador. Para publicar na LAN, marque a opção e informe o IPv4 privado do
-computador ou seu nome .local. O servidor funciona enquanto o processo do
+computador ou seu nome .local. O painel mostra os endereços deste computador e
+da rede. Leia o conteúdo salvo em **Leitor → Início → Minha publicação** ou pelo
+botão **Abrir no Leitor** na aba **Servidor**. Essa prévia também abre quando o
+serviço TCP está parado. O servidor funciona enquanto o processo do
 aplicativo está ativo. A configuração, as páginas e as mídias ficam no
 armazenamento local e podem ser usadas quando o serviço for iniciado de novo.
 

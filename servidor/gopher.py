@@ -276,6 +276,28 @@ def list_publication():
             and not any(part.startswith('.') for part in path.relative_to(root).parts)]
 
 
+@router.get('/publication/browse')
+def browse_publication(selector: str = Query('/', max_length=4096)):
+    root = publication()
+    try:
+        target = protocol.local_target(root, selector)
+    except (ValueError, OSError) as error:
+        raise HTTPException(400, 'Endereço fora da publicação local.') from error
+    if target.is_dir():
+        return {'kind': 'menu', 'items': list(protocol.local_entries(root, target))}
+    if not target.is_file():
+        raise HTTPException(404, 'Página indisponível na publicação local.')
+    if protocol.local_item_type(target) == '0':
+        with target.open('rb') as file:
+            data = file.read(protocol.MAX_TEXT + 1)
+        if len(data) > protocol.MAX_TEXT:
+            raise HTTPException(413, 'A página excede o limite do leitor.')
+        return {'kind': 'text', 'content': protocol.decode_text(data)}
+    if target.suffix.lower() in protocol.MEDIA_TYPES:
+        return {'kind': 'media', 'filename': target.relative_to(root).as_posix()}
+    raise HTTPException(415, 'Este arquivo não tem prévia no leitor.')
+
+
 @router.get('/publication/article')
 def article(filename: str = Query(max_length=200)):
     path = published_path(filename, protocol.TEXT_EXTENSIONS)
@@ -359,7 +381,10 @@ def server_status():
         return {'running': False, **options}
     return {'running': True, 'port': server.server_address[1], 'host': server.advertised,
             'lan': server.server_address[0] == '0.0.0.0',
-            'uri': protocol.uri(server.advertised, server.server_address[1])}
+            'uri': protocol.uri(server.advertised, server.server_address[1]),
+            'local_uri': protocol.uri('127.0.0.1', server.server_address[1]),
+            'lan_uri': protocol.uri(server.advertised, server.server_address[1])
+            if server.server_address[0] == '0.0.0.0' else None}
 
 
 @router.get('/server')

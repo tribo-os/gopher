@@ -57,13 +57,20 @@
     </section>
     <section id="publisher" aria-label="Servidor local" hidden>
       <div class="surface server">
-        <div class="heading"><h1>Servidor local</h1><output id="server-state">Parado</output></div>
+        <div class="heading">
+          <div><h1>Servidor local</h1><output id="server-state">Parado</output></div>
+          <button type="button" id="open-publication">Abrir no Leitor</button>
+        </div>
         <form id="server-form">
           <label>Porta <input id="port" type="number" min="1024" max="65535" required value="7070"></label>
           <label class="check"><input id="lan" type="checkbox"> Disponível na rede local</label>
           <label id="host-field" hidden>IP ou nome local <input id="host" type="text" placeholder="192.168.1.2" spellcheck="false"></label>
           <button id="server-toggle" type="submit">Iniciar servidor</button>
         </form>
+        <dl id="server-addresses" hidden>
+          <div><dt>Neste computador</dt><dd><code id="local-address"></code></dd></div>
+          <div id="lan-address-row" hidden><dt>Na rede local</dt><dd><code id="lan-address"></code></dd></div>
+        </dl>
       </div>
       <div class="publishing">
         <aside class="directory">

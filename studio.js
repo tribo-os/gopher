@@ -9,6 +9,7 @@ const $ = id => document.getElementById(id);
 const state = {servers: [], files: [], history: [], position: -1, current: null, server: null};
 let reading = false;
 const typeLabels = {'0': 'Texto', '1': 'Pasta', '7': 'Busca', '9': 'Arquivo', I: 'Imagem', g: 'Imagem', ';': 'Vídeo', h: 'Web'};
+const localHash = '#publicacao=';
 let monaco;
 let previewTimer;
 const videoPattern = /\.(?:mp4|webm|ogv)(?:$|[?#])/i;
@@ -123,11 +124,12 @@ function renderItems(items) {
     const title = element('strong', item.label);
     type.className = 'type';
     name.className = 'menu-name';
-    name.append(title, element('small', item.host));
+    name.append(title);
+    if (item.host) name.append(element('small', item.host));
     const arrow = element('span', item.type === 'h' ? '↗' : '›');
     arrow.className = 'arrow';
     arrow.setAttribute('aria-hidden', 'true');
-    link.href = item.url;
+    link.href = item.url || publicationLink(item.selector);
     if (item.type === 'h') {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -140,6 +142,7 @@ function renderItems(items) {
 }
 
 const startPage = {title: 'Explorar servidores', response: {kind: 'menu', items: [
+  {type: '1', host: 'Neste computador', label: 'Minha publicação', selector: '/'},
   {type: '1', host: 'gopher.floodgap.com', label: 'Diretório de servidores do Floodgap', url: 'gopher://gopher.floodgap.com/1/world'},
   {type: '1', host: 'gopher.floodgap.com', label: 'Veronica-2', url: 'gopher://gopher.floodgap.com/1/v2'}
 ]}};
@@ -149,6 +152,7 @@ function updateNavigation() {
   $('forward').disabled = reading || state.position >= state.history.length - 1;
   $('open-address').disabled = reading;
   $('home').disabled = reading || state.history[state.position] === startPage;
+  $('favorite').disabled = Boolean(state.history[state.position]?.local);
 }
 
 function readerMessage(message = '') {
@@ -185,11 +189,49 @@ function showPage(page, push = true) {
       : element('p', notes || 'Nenhum item encontrado.'));
     if (!response.items.length) $('menu-notes').hidden = true;
   } else {
-    $('article-preview').innerHTML = renderMarkdown(response.content || '', getMedia);
+    if (page.local) renderPublication(page);
+    else $('article-preview').innerHTML = renderMarkdown(response.content || '', getMedia);
   }
   readerMessage();
   refreshServers();
   updateNavigation();
+}
+
+function publicationLink(selector) {
+  return localHash + encodeURIComponent(selector);
+}
+
+function encodePublicationPath(path) {
+  return path.split('/').map(encodeURIComponent).join('/').replaceAll('(', '%28').replaceAll(')', '%29');
+}
+
+function publicationReference(selector, value) {
+  if (!value || value.startsWith('//') || value.startsWith('#') || value.includes(':')) return null;
+  try {
+    const base = new URL('https://publication.invalid');
+    base.pathname = encodePublicationPath(selector);
+    const target = new URL(value, base);
+    return target.origin === base.origin ? decodeURIComponent(target.pathname) : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderPublication(page) {
+  const response = page.response;
+  const mediaForPage = value => {
+    const filename = publicationReference(page.selector, value);
+    return filename ? {url: endpoint('/publication/media', {filename}), credentials: true,
+      video: videoPattern.test(filename)} : getMedia(value, '');
+  };
+  const linkForPage = value => {
+    const selector = publicationReference(page.selector, value);
+    return selector ? publicationLink(selector) : null;
+  };
+  const markdown = response.kind === 'media'
+    ? `![Mídia](/${encodePublicationPath(response.filename)})`
+    : response.content;
+  $('article-preview').innerHTML = renderMarkdown(markdown || '', mediaForPage, linkForPage);
 }
 
 function cacheLabel(source) {
@@ -262,6 +304,11 @@ async function navigate(value, title) {
   let address;
   try { address = parseAddress(value); }
   catch (error) { readerMessage(error.message); return; }
+  if (state.server?.running && address.port === state.server.port &&
+      (['127.0.0.1', 'localhost'].includes(address.host.toLowerCase()) ||
+       (state.server.lan && address.host.toLowerCase() === state.server.host))) {
+    return openPublication(address.selector || '/', value);
+  }
   if (address.item_type === '7' && !address.selector.includes('	')) {
     const term = await searchTerm(title || 'Buscar em ' + address.host);
     if (!term) return;
@@ -274,6 +321,22 @@ async function navigate(value, title) {
   }));
 }
 
+function openPublication(selector = '/', listedAddress = null) {
+  showMode(false);
+  return openPage('Abrindo minha publicação…', async () => {
+    const response = await request('/publication/browse', {query: {selector}});
+    const kind = response.kind === 'menu' ? '1' : response.kind === 'text' ? '0' : '9';
+    return {
+      local: true, selector, host: 'Neste computador',
+      title: selector === '/' ? 'Minha publicação' : selector.replace(/\/$/, '').split('/').at(-1),
+      url: listedAddress || (state.server?.running
+        ? addressFor('127.0.0.1', state.server.port, kind, selector)
+        : null),
+      response,
+    };
+  });
+}
+
 $('address-form').addEventListener('submit', event => { event.preventDefault(); navigate($('address').value); });
 $('home').onclick = () => showPage(startPage);
 $('back').onclick = () => showPage(state.history[--state.position], false);
@@ -284,10 +347,15 @@ $('article-preview').addEventListener('error', event => {
 }, true);
 for (const pane of ['menu-list', 'article-preview']) {
   $(pane).addEventListener('click', event => {
-    const link = event.target.closest('a[href^="gopher:"]');
+    const link = event.target.closest('a[href^="gopher:"], a[href^="#publicacao="]');
     if (!link) return;
     event.preventDefault();
-    navigate(link.getAttribute('href'), link.querySelector('strong')?.textContent || link.textContent);
+    const target = link.getAttribute('href');
+    if (target.startsWith(localHash)) {
+      openPublication(decodeURIComponent(target.slice(localHash.length)));
+      return;
+    }
+    navigate(target, link.querySelector('strong')?.textContent || link.textContent);
   });
 }
 $('filter').oninput = () => refreshServers();
@@ -393,7 +461,11 @@ function showFiles(files) {
 
 function showServer(server) {
   state.server = server;
-  $('server-state').textContent = server.running ? server.uri : 'Parado';
+  $('server-state').textContent = server.running ? 'Em execução' : 'Parado';
+  $('server-addresses').hidden = !server.running;
+  $('local-address').textContent = server.local_uri || '';
+  $('lan-address-row').hidden = !server.lan_uri;
+  $('lan-address').textContent = server.lan_uri || '';
   $('server-toggle').textContent = server.running ? 'Parar servidor' : 'Iniciar servidor';
   $('port').value = server.port;
   $('lan').checked = server.lan;
@@ -402,6 +474,7 @@ function showServer(server) {
   for (const field of ['port', 'host', 'lan']) $(field).disabled = server.running;
 }
 
+$('open-publication').onclick = () => openPublication();
 $('lan').onchange = () => { $('host-field').hidden = !$('lan').checked; };
 $('server-form').onsubmit = event => {
   event.preventDefault();
@@ -464,14 +537,18 @@ $('media-file').onchange = () => {
   }).finally(() => { $('media-file').value = ''; });
 };
 
+function showMode(editing) {
+  $('publisher').hidden = !editing;
+  $('reader').hidden = editing;
+  for (const button of document.querySelectorAll('[data-mode]')) {
+    button.setAttribute('aria-pressed', String((button.dataset.mode === 'publisher') === editing));
+  }
+}
+
 for (const button of document.querySelectorAll('[data-mode]')) {
   button.onclick = async () => {
     const editing = button.dataset.mode === 'publisher';
-    $('publisher').hidden = !editing;
-    $('reader').hidden = editing;
-    for (const sibling of document.querySelectorAll('[data-mode]')) {
-      sibling.setAttribute('aria-pressed', String(sibling === button));
-    }
+    showMode(editing);
     if (editing) {
       loadMonaco();
       try {
@@ -482,6 +559,7 @@ for (const button of document.querySelectorAll('[data-mode]')) {
 }
 
 showPage(startPage);
+void request('/server').then(showServer).catch(error => notice(error.message));
 request('/directory').then(servers => {
   refreshServers(servers);
   if (!servers.some(server => server.source === 'Floodgap' && server.host !== 'gopher.floodgap.com')) void syncDirectory();

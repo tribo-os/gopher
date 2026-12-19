@@ -155,6 +155,28 @@ def local_item_type(path):
     return '9'
 
 
+def local_target(root, selector):
+    if any(char in selector for char in ('\r', '\n', '\0', '\t')):
+        raise ValueError('Seletor inválido.')
+    target = (root / selector.lstrip('/')).resolve()
+    if not target.is_relative_to(root) or any(
+        part.startswith('.') for part in target.relative_to(root).parts
+    ):
+        raise ValueError('Seletor fora da publicação.')
+    return target
+
+
+def local_entries(root, directory):
+    for item in sorted(directory.iterdir(), key=lambda path: (not path.is_dir(), path.name.casefold()))[:2000]:
+        if item.name.startswith('.') or item.is_symlink() or not (item.is_dir() or item.is_file()):
+            continue
+        selector = '/' + item.relative_to(root).as_posix()
+        if any(char in selector for char in '\r\n\t'):
+            continue
+        kind = '1' if item.is_dir() else local_item_type(item)
+        yield {'type': kind, 'label': item.name, 'selector': selector}
+
+
 class LocalRequest(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(NETWORK_TIMEOUT)
@@ -164,22 +186,12 @@ class LocalRequest(socketserver.StreamRequestHandler):
             if not request or len(request) > 4096:
                 return
             selector = request.decode('utf-8').rstrip('\r\n')
-            target = (server.root / selector.lstrip('/')).resolve()
-            if not target.is_relative_to(server.root) or any(
-                part.startswith('.') for part in target.relative_to(server.root).parts
-            ):
-                raise ValueError()
+            target = local_target(server.root, selector)
             if target.is_dir():
-                lines = []
-                for item in sorted(target.iterdir())[:2000]:
-                    if item.name.startswith('.') or item.is_symlink():
-                        continue
-                    kind = '1' if item.is_dir() else local_item_type(item)
-                    label = ''.join(' ' if char in '\r\n\t' else char for char in item.name)
-                    path = '/' + item.relative_to(server.root).as_posix()
-                    if not any(char in path for char in '\r\n\t'):
-                        lines.append(f'{kind}{label}\t{path}\t{server.advertised}\t{server.server_address[1]}')
-                self.wfile.write(wire_menu(lines))
+                self.wfile.write(wire_menu([
+                    '{type}{label}\t{selector}'.format(**item) + f'\t{server.advertised}\t{server.server_address[1]}'
+                    for item in local_entries(server.root, target)
+                ]))
             elif target.is_file():
                 with target.open('rb') as source:
                     if local_item_type(target) == '0':
