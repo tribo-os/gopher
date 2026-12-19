@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.gopher-data/
+gopher_root/
+static/
+old/
+v1/
+dominios.md

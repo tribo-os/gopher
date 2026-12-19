@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "uuid": "1674dbeb-5680-4857-a502-a896ef9aea18",
+  "id": "tribo-os--1674dbeb56804857a502a896ef9aea18",
+  "nome": "Gopher Studio",
+  "versao": "0.1.0",
+  "categoria": "Internet",
+  "descricao": "Leia Gopher com prévia Markdown e publique seu próprio servidor.",
+  "licenca": "BSD-2-Clause",
+  "icone": "icon.svg",
+  "entrada": "index.html",
+  "tipo": "web",
+  "modulo": "servidor.gopher:router",
+  "servicos": [],
+  "dependencias": [],
+  "permissoes": ["network.client", "network.listen"]
+}

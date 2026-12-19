@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Gopher Studio</title>
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="icon" href="./icon.svg">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./index.html"><img src="./icon.svg" alt=""><span>Gopher Studio</span></a>
+    <nav aria-label="Modo do aplicativo">
+      <button type="button" aria-pressed="true" data-mode="reader">Leitor</button>
+      <button type="button" aria-pressed="false" data-mode="publisher">Servidor</button>
+    </nav>
+  </header>
+  <main>
+    <section id="reader" aria-label="Leitor">
+      <form id="address-form" class="address">
+        <button type="button" id="back" aria-label="Voltar" title="Voltar" disabled>←</button>
+        <label class="sr-only" for="address">Endereço Gopher</label>
+        <input id="address" type="text" placeholder="gopher://servidor/1" required spellcheck="false">
+        <button>Abrir</button>
+        <button type="button" id="favorite" title="Salvar servidor" aria-label="Salvar servidor">☆</button>
+      </form>
+      <div class="reading">
+        <aside class="directory" aria-labelledby="directory-title">
+          <div class="heading"><h2 id="directory-title">Servidores</h2><button id="sync-directory" type="button">Importar</button></div>
+          <label class="sr-only" for="filter">Filtrar servidores</label>
+          <input id="filter" type="search" placeholder="Filtrar servidores">
+          <ul id="servers"></ul>
+          <div class="cache">
+            <span id="cache-size">Cache local</span>
+            <button id="clear-cache" type="button">Limpar cache</button>
+          </div>
+        </aside>
+        <section class="surface article" aria-labelledby="article-title">
+          <div class="heading">
+            <h1 id="article-title">Leitor Gopher</h1>
+            <form id="search-form" class="search">
+              <label class="sr-only" for="query">Buscar com Veronica-2</label>
+              <input id="query" type="search" placeholder="Buscar na Veronica-2" required maxlength="250">
+              <button>Buscar</button>
+            </form>
+          </div>
+          <article id="article-preview" class="markdown"><p>Abra um servidor ou informe um endereço Gopher.</p></article>
+          <details id="markdown-source" hidden><summary>Ver Markdown</summary><pre id="source-text"></pre></details>
+        </section>
+      </div>
+    </section>
+    <section id="publisher" aria-label="Servidor local" hidden>
+      <div class="surface server">
+        <div class="heading"><h1>Servidor local</h1><output id="server-state">Parado</output></div>
+        <form id="server-form">
+          <label>Porta <input id="port" type="number" min="1024" max="65535" required value="7070"></label>
+          <label class="check"><input id="lan" type="checkbox"> Disponível na rede local</label>
+          <label id="host-field" hidden>IP ou nome local <input id="host" type="text" placeholder="192.168.1.2" spellcheck="false"></label>
+          <button id="server-toggle" type="submit">Iniciar servidor</button>
+        </form>
+      </div>
+      <div class="publishing">
+        <aside class="directory">
+          <div class="heading"><h2>Publicação</h2><button id="new-file" type="button">Nova página</button></div>
+          <ul id="files"></ul>
+        </aside>
+        <section class="surface editor-page">
+          <form id="page-form">
+            <div class="editor-actions">
+              <label for="filename">Página</label>
+              <input id="filename" value="index.md" maxlength="200" required spellcheck="false">
+              <button id="add-media" type="button">Adicionar mídia</button>
+              <button>Salvar página</button>
+              <input id="media-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,video/mp4,video/webm,video/ogg" hidden>
+            </div>
+            <div class="editor-grid">
+              <div class="editor-panel">
+                <label for="editor-text">Markdown</label>
+                <div id="monaco"></div>
+                <textarea id="editor-text" rows="16" placeholder="# Minha página"></textarea>
+              </div>
+              <div class="preview-panel">
+                <h2>Prévia</h2>
+                <article id="editor-preview" class="markdown"></article>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer id="status" role="status" aria-live="polite"></footer>
+  <script type="module" src="./studio.js"></script>
+</body>
+</html>

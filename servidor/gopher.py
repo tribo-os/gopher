@@ -1,0 +1,404 @@
+"""Gopher client, local publisher, and the Tribo OS app worker routes."""
+import base64
+import binascii
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from threading import Lock, Thread
+import time
+from uuid import UUID
+
+from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from servidor import protocol, storage
+
+router = APIRouter()
+DIRECTORY_HOST = 'gopher.floodgap.com'
+DIRECTORY_SELECTOR = '/world'
+READ_LOCK = Lock()
+PUBLISH_LOCK = Lock()
+SERVER_LOCK = Lock()
+SLICE_SIZE = 2 * 1024 * 1024
+server = None
+server_thread = None
+
+
+class Address(BaseModel):
+    host: str = Field(min_length=1, max_length=253)
+    port: int = Field(default=70, ge=1, le=65535)
+
+
+class Browse(Address):
+    selector: str = Field(default='', max_length=4096)
+    item_type: str = Field(default='1', min_length=1, max_length=1)
+
+
+class Favorite(Address):
+    title: str = Field(default='', max_length=140)
+
+
+class Search(BaseModel):
+    query: str = Field(min_length=1, max_length=250)
+
+
+class Article(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content: str = Field(max_length=480_000)
+
+
+class ServerOptions(BaseModel):
+    port: int = Field(default=7070, ge=1024, le=65535)
+    lan: bool = False
+    host: str = Field(default='', max_length=253)
+
+
+class Upload(BaseModel):
+    upload_id: UUID
+    filename: str = Field(min_length=1, max_length=200)
+    offset: int = Field(ge=0, le=protocol.MAX_MEDIA)
+    total: int = Field(gt=0, le=protocol.MAX_MEDIA)
+    data: str = Field(min_length=1, max_length=2_900_000)
+
+
+def address(host):
+    try:
+        return protocol.hostname(host)
+    except (UnicodeError, ValueError) as error:
+        raise HTTPException(400, str(error)) from error
+
+
+def read_remote(host, port, selector, limit):
+    host = address(host)
+    key = (host, port, selector)
+    with READ_LOCK:
+        cached = storage.cache_entry(key)
+        if cached and len(cached[0]) > limit:
+            raise HTTPException(413, 'O item excedeu o limite de prévia.')
+        if cached and time.time() - cached[1] < storage.CACHE_SECONDS:
+            return cached[0], 'cache'
+        try:
+            data = protocol.fetch(host, port, selector, limit)
+        except (OSError, ValueError) as error:
+            if cached:
+                return cached[0], 'cache-offline'
+            raise HTTPException(502, f'Falha ao ler o servidor Gopher. {error}') from error
+        storage.store_cache(key, data)
+    return data, 'rede'
+
+
+def menu_document(data, host, port):
+    lines = []
+    for item in protocol.menu(data, host, port):
+        label = re.sub(r'([\\\[\]!*_`])', r'\\\1', item['label'].replace('\0', ''))[:320]
+        kind = item['type']
+        if kind == 'i':
+            lines.append(label)
+            continue
+        if kind == 'h' and item['selector'].startswith('URL:'):
+            target = item['selector'][4:].replace(' ', '%20').replace(')', '%29').replace('(', '%28')
+            if target.startswith(('https://', 'http://')):
+                lines.append(f'- [{label}]({target})')
+            continue
+        if kind not in {'0', '1', '7', '9', 'I', 'g', ';'}:
+            continue
+        try:
+            host_name = protocol.hostname(item['host'])
+        except (UnicodeError, ValueError):
+            continue
+        target = protocol.uri(host_name, item['port'], kind, item['selector'])
+        lines.append(f'- [{label}]({target})')
+    return '\n'.join(lines)[:480_000]
+
+
+@router.post('/browse')
+def browse(request: Browse):
+    host = address(request.host)
+    if request.item_type not in {'0', '1', '7', '9', 'I', 'g', ';'}:
+        raise HTTPException(415, 'Este tipo de item não tem prévia.')
+    if request.item_type in {'9', 'I', 'g', ';'}:
+        preview = protocol.uri(host, request.port, request.item_type, request.selector)
+        label = Path(request.selector).name.replace('[', '').replace(']', '') or 'Abrir mídia'
+        return {'kind': 'media', 'content': f'![{label}]({preview})', 'source': 'prévia'}
+    data, source = read_remote(host, request.port, request.selector, protocol.MAX_TEXT)
+    storage.remember(host, request.port, host, 'Visitado', visited=True)
+    kind = 'menu' if request.item_type in {'1', '7'} else 'text'
+    content = menu_document(data, host, request.port) if kind == 'menu' else protocol.text_item(data)
+    return {'kind': kind, 'content': content, 'source': source}
+
+
+@router.post('/search')
+def search(request: Search):
+    term = ' '.join(request.query.split())
+    if not term:
+        raise HTTPException(400, 'Digite um termo para pesquisar.')
+    selector = '/v2/vs\t' + term
+    data, source = read_remote(DIRECTORY_HOST, 70, selector, protocol.MAX_TEXT)
+    return {'content': menu_document(data, DIRECTORY_HOST, 70), 'source': source}
+
+
+@router.get('/directory')
+def directory():
+    entries = storage.directory()
+    if not entries:
+        storage.remember(DIRECTORY_HOST, 70, 'Floodgap Systems', 'Floodgap')
+        entries = storage.directory()
+    return entries
+
+
+@router.post('/directory/favorite')
+def favorite(request: Favorite):
+    host = address(request.host)
+    storage.remember(host, request.port, request.title.strip() or host, 'Favorito')
+    return storage.directory()
+
+
+@router.post('/directory/sync')
+def sync_directory():
+    data, source = read_remote(DIRECTORY_HOST, 70, DIRECTORY_SELECTOR, protocol.MAX_TEXT)
+    found = {}
+    for item in protocol.menu(data, DIRECTORY_HOST, 70):
+        if item['type'] != '1':
+            continue
+        try:
+            host = protocol.hostname(item['host'])
+        except (UnicodeError, ValueError):
+            continue
+        if host == DIRECTORY_HOST and item['selector']:
+            continue
+        key = (host, item['port'])
+        found.setdefault(key, (*key, item['label'].strip()[:140] or host, 'Floodgap', None))
+    storage.remember_many(found.values())
+    return {'count': len(found), 'source': source, 'servers': storage.directory()}
+
+
+@router.get('/cache')
+def cache():
+    return storage.stats()
+
+
+@router.delete('/cache')
+def clear():
+    with READ_LOCK:
+        return storage.clear_cache()
+
+
+def preview(data, range_header):
+    mime = protocol.sniff(data[:256])
+    if not mime:
+        raise HTTPException(415, 'O conteúdo não é uma imagem ou vídeo compatível.')
+    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store',
+               'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'"}
+    size = len(data)
+    if not range_header and not mime.startswith('video/'):
+        if size > 4 * 1024 * 1024:
+            raise HTTPException(413, 'Esta imagem excede 4 MiB.')
+        return Response(data, media_type=mime, headers=headers)
+    if not range_header and size <= SLICE_SIZE:
+        return Response(data, media_type=mime, headers=headers)
+    match = re.fullmatch(r'bytes=(\d{0,12})-(\d{0,12})', range_header or 'bytes=0-')
+    if not match or not any(match.groups()):
+        raise HTTPException(416, headers={'Content-Range': f'bytes */{size}'})
+    start = int(match[1]) if match[1] else max(0, size - int(match[2]))
+    end = min(size - 1, start + SLICE_SIZE - 1, int(match[2]) if match[1] and match[2] else size - 1)
+    if start > end:
+        raise HTTPException(416, headers={'Content-Range': f'bytes */{size}'})
+    headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    return Response(data[start:end + 1], status_code=206, media_type=mime, headers=headers)
+
+
+@router.get('/media')
+def media(host: str = Query(min_length=1, max_length=253), port: int = Query(70, ge=1, le=65535),
+          selector: str = Query('', max_length=4096), range_header: str | None = Header(None, alias='Range')):
+    data, _ = read_remote(host, port, selector, protocol.MAX_MEDIA)
+    return preview(data, range_header)
+
+
+def publication():
+    storage.private_directory(storage.DATA_ROOT)
+    if os.environ.get('TRIBO_GOPHER_PUBLICATION'):
+        # The standalone installation shares its existing publication directory.
+        path = storage.PUBLICATION_ROOT
+        path.mkdir(mode=0o700, exist_ok=True)
+        if not path.is_dir() or path.is_symlink() or path.stat().st_uid != os.getuid():
+            raise HTTPException(403, 'Pasta de publicação inválida.')
+        return path.resolve()
+    return storage.private_directory(storage.PUBLICATION_ROOT)
+
+
+def published_path(filename, extensions):
+    root = publication()
+    relative = Path(filename)
+    if (relative.is_absolute() or not relative.parts or any(part.startswith('.') for part in relative.parts)
+            or any(ord(char) < 32 or char == '\\' for char in filename)
+            or relative.suffix.lower() not in extensions):
+        raise HTTPException(400, 'Nome ou tipo de arquivo inválido.')
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise HTTPException(400, 'Arquivo fora da publicação.')
+    return path
+
+
+def replace_file(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix='.', delete=False) as file:
+            temp = Path(file.name)
+            file.write(content)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+@router.get('/publication')
+def list_publication():
+    root = publication()
+    return [{'name': path.relative_to(root).as_posix(), 'type': protocol.local_item_type(path)}
+            for path in sorted(root.rglob('*'))[:2000] if path.is_file() and not path.is_symlink()
+            and path.resolve().is_relative_to(root)
+            and not any(part.startswith('.') for part in path.relative_to(root).parts)]
+
+
+@router.get('/publication/article')
+def article(filename: str = Query(max_length=200)):
+    path = published_path(filename, protocol.TEXT_EXTENSIONS)
+    if not path.is_file():
+        raise HTTPException(404, 'Página indisponível.')
+    with path.open('rb') as file:
+        data = file.read(protocol.MAX_TEXT + 1)
+    if len(data) > protocol.MAX_TEXT:
+        raise HTTPException(413, 'A página excede o limite do editor.')
+    return {'content': protocol.decode_text(data)}
+
+
+@router.post('/publication/article')
+def save_article(request: Article):
+    path = published_path(request.filename, protocol.TEXT_EXTENSIONS)
+    data = request.content.encode()
+    if len(data) > protocol.MAX_TEXT:
+        raise HTTPException(413, 'A página excede o limite do editor.')
+    with PUBLISH_LOCK:
+        replace_file(path, data)
+    return {'filename': path.relative_to(publication()).as_posix()}
+
+
+@router.get('/publication/media')
+def published_media(filename: str = Query(max_length=200), range_header: str | None = Header(None, alias='Range')):
+    path = published_path(filename, protocol.MEDIA_TYPES)
+    if not path.is_file():
+        raise HTTPException(404, 'Mídia indisponível.')
+    with path.open('rb') as source:
+        data = source.read(protocol.MAX_MEDIA + 1)
+    if len(data) > protocol.MAX_MEDIA:
+        raise HTTPException(413, 'A mídia excede o limite de prévia.')
+    return preview(data, range_header)
+
+
+@router.post('/publication/upload')
+def upload(request: Upload):
+    target = published_path(request.filename, protocol.MEDIA_TYPES)
+    try:
+        data = base64.b64decode(request.data, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise HTTPException(400, 'Envio inválido.') from error
+    end = request.offset + len(data)
+    if not data or len(data) > SLICE_SIZE or end > request.total:
+        raise HTTPException(400, 'Trecho do envio inválido.')
+    with PUBLISH_LOCK:
+        uploads = storage.private_directory(storage.DATA_ROOT / 'envios')
+        stage = uploads / str(request.upload_id)
+        if request.offset == 0:
+            for old in uploads.iterdir():
+                if old.is_file() and time.time() - old.stat().st_mtime > 3600:
+                    old.unlink(missing_ok=True)
+            if len(list(uploads.iterdir())) >= 12:
+                raise HTTPException(429, 'Há muitos envios em andamento.')
+            with stage.open('xb') as file:
+                file.write(data)
+        else:
+            if not stage.is_file() or stage.stat().st_size != request.offset:
+                raise HTTPException(409, 'Este envio precisa recomeçar.')
+            with stage.open('ab') as file:
+                file.write(data)
+        if end == request.total:
+            with stage.open('rb') as file:
+                mime = protocol.sniff(file.read(256))
+            if mime != protocol.MEDIA_TYPES[target.suffix.casefold()]:
+                stage.unlink()
+                raise HTTPException(415, 'O arquivo não corresponde ao formato selecionado.')
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # Copy into the destination filesystem before the atomic replacement.
+                replace_file(target, stage.read_bytes())
+            finally:
+                stage.unlink(missing_ok=True)
+    return {'received': end, 'complete': end == request.total}
+
+
+def server_status():
+    if server is None:
+        config = storage.DATA_ROOT / 'servidor.json'
+        options = json.loads(config.read_text()) if config.is_file() else {'port': 7070, 'lan': False, 'host': ''}
+        return {'running': False, **options}
+    return {'running': True, 'port': server.server_address[1], 'host': server.advertised,
+            'lan': server.server_address[0] == '0.0.0.0',
+            'uri': protocol.uri(server.advertised, server.server_address[1])}
+
+
+@router.get('/server')
+def status():
+    with SERVER_LOCK:
+        return server_status()
+
+
+@router.post('/server')
+def start(options: ServerOptions):
+    global server, server_thread
+    with SERVER_LOCK:
+        if server is not None:
+            raise HTTPException(409, 'Pare o servidor para mudar a configuração.')
+        host = options.host.strip().lower() if options.lan else '127.0.0.1'
+        if not host or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host):
+            raise HTTPException(400, 'Informe o IP ou nome IPv4 usado pelos clientes da rede.')
+        if options.lan:
+            try:
+                advertised = ipaddress.ip_address(host)
+            except ValueError:
+                if not host.endswith('.local'):
+                    raise HTTPException(400, 'Para a rede local, informe um IPv4 privado ou nome .local.') from None
+            else:
+                if advertised.version != 4 or not advertised.is_private or advertised.is_loopback or advertised.is_unspecified:
+                    raise HTTPException(400, 'Informe o IPv4 privado do servidor.')
+        root = publication()
+        bind = '0.0.0.0' if options.lan else '127.0.0.1'
+        try:
+            instance = protocol.LocalServer(bind, options.port, root, host)
+        except OSError as error:
+            raise HTTPException(409, f'Não foi possível abrir a porta {options.port}. {error.strerror}') from error
+        try:
+            replace_file(storage.DATA_ROOT / 'servidor.json', json.dumps(options.model_dump()).encode())
+            worker = Thread(target=instance.serve_forever, name='gopher-publicacao', daemon=True)
+            worker.start()
+        except BaseException:
+            instance.server_close()
+            raise
+        server, server_thread = instance, worker
+        return server_status()
+
+
+@router.delete('/server')
+def stop():
+    global server, server_thread
+    with SERVER_LOCK:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+            server_thread.join()
+            server = server_thread = None
+        return server_status()
