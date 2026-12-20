@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
-from threading import Lock, Thread
+from threading import Lock
 import time
 import unicodedata
 from urllib.parse import urlsplit
@@ -17,7 +17,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from servidor import network, protocol, storage
+from servidor import protocol, service_state, storage
 
 router = APIRouter()
 DIRECTORY_HOST = 'gopher.floodgap.com'
@@ -33,10 +33,6 @@ READ_LOCK = Lock()
 PUBLISH_LOCK = Lock()
 SERVER_LOCK = Lock()
 SLICE_SIZE = 2 * 1024 * 1024
-listeners = {}
-active_options = None
-public_checks = []
-checked_at = 0
 MEDIA_FOLDER = 'midia'
 
 
@@ -468,21 +464,17 @@ def upload(request: Upload):
             'filename': target.relative_to(root).as_posix()}
 
 
+
 def server_status():
-    if not listeners:
-        config = storage.DATA_ROOT / 'servidor.json'
-        options = json.loads(config.read_text()) if config.is_file() else ServerOptions().model_dump()
-        return {'running': False, **options, 'public_checks': []}
-    port = active_options.port
-    local_ip = '127.0.0.1' if 4 in listeners else '::1'
-    v4 = network.routed_address(4) if active_options.lan and 4 in listeners else None
-    v6 = network.routed_address(6) if active_options.lan and 6 in listeners else None
-    lan_hosts = list(dict.fromkeys(str(host) for host in (active_options.host, v4, v6) if host and active_options.lan))
-    return {'running': True, **active_options.model_dump(),
-            'local_uri': protocol.uri(local_ip, port), 'lan_hosts': lan_hosts,
-            'lan_uris': [protocol.uri(host, port) for host in lan_hosts],
-            'ipv6_candidate': protocol.uri(str(v6), port) if v6 and protocol.public_address(v6) else None,
-            'public_checks': public_checks}
+    try:
+        live = service_state.command('status')
+    except OSError:
+        live = None
+    if live is not None:
+        return live
+    settings = service_state.options()
+    error = service_state.load(service_state.ERROR, {}).get('message') if settings['enabled'] else None
+    return {**settings, 'running': False, 'public_checks': [], 'error': error}
 
 
 @router.get('/server')
@@ -493,9 +485,8 @@ def status():
 
 @router.post('/server')
 def start(options: ServerOptions):
-    global active_options, checked_at
     with SERVER_LOCK:
-        if listeners:
+        if server_status()['running']:
             raise HTTPException(409, 'Pare o servidor para mudar a configuração.')
         host = options.host.strip().lower()
         if options.lan and host:
@@ -505,74 +496,41 @@ def start(options: ServerOptions):
                 advertised = ipaddress.ip_address(host)
             except ValueError:
                 if not host.endswith('.local'):
-                    raise HTTPException(400, 'Para a rede local, informe um IPv4 privado ou nome .local.') from None
+                    raise HTTPException(400, 'Informe um IPv4 privado ou nome .local.') from None
             else:
                 if advertised.version != 4 or not advertised.is_private or advertised.is_loopback or advertised.is_unspecified:
                     raise HTTPException(400, 'Informe o IPv4 privado do servidor.')
-        root = publication()
+        publication()
         options.host = host if options.lan else ''
-        binds = {4: '0.0.0.0' if options.lan else '127.0.0.1',
-                 6: '::' if options.lan else '::1'}
-        pending = {}
-        errors = []
-        for version, bind in binds.items():
-            try:
-                instance = protocol.LocalServer(bind, options.port, root, options.host, ipv6=version == 6)
-            except OSError as error:
-                errors.append(f'IPv{version}: {error.strerror or error}')
-                continue
-            pending[version] = (instance, Thread(target=instance.serve_forever, daemon=True))
-        if not pending:
-            raise HTTPException(409, f'Não foi possível abrir a porta {options.port}. ' + ' / '.join(errors))
-        started = set()
-        try:
-            replace_file(storage.DATA_ROOT / 'servidor.json', json.dumps(options.model_dump()).encode())
-            for version, (_, worker) in pending.items():
-                worker.start()
-                started.add(version)
-        except BaseException:
-            for version, (instance, worker) in pending.items():
-                if version in started:
-                    instance.shutdown()
-                    worker.join()
-                instance.server_close()
-            raise
-        active_options = options
-        listeners.update(pending)
-        public_checks.clear()
-        checked_at = 0
+        service_state.data_path(service_state.ERROR).unlink(missing_ok=True)
+        service_state.write(service_state.CONFIG, {**options.model_dump(), 'enabled': True})
+        if os.environ.get('TRIBO_GOPHER_STANDALONE') == '1':
+            import subprocess
+            import sys
+            subprocess.Popen([sys.executable, '-I', '-B', str(Path(__file__).with_name('service.py'))],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
         return server_status()
 
 
 @router.post('/server/check')
 def check_server():
-    global checked_at, public_checks
-    with SERVER_LOCK:
-        if not listeners or not active_options.lan:
-            raise HTTPException(409, 'Inicie o servidor com acesso pela rede antes da verificação.')
-        if time.monotonic() - checked_at < 20:
-            return server_status()
-        checked_at = time.monotonic()
-        current = active_options
-        routes = {version: network.routed_address(version) for version in listeners}
-    results = network.check_external_port(current.port, routes)
-    with SERVER_LOCK:
-        if active_options is current:
-            public_checks = results
-            for result in public_checks:
-                if result['version'] == 4 and 4 in listeners:
-                    listeners[4][0].external_address = result.get('address') if result['state'] == 'open' else None
-        return server_status()
+    try:
+        result = service_state.command('check')
+    except OSError as error:
+        raise HTTPException(503, 'Não foi possível consultar o serviço Gopher.') from error
+    if result is None or result.get('error'):
+        raise HTTPException(409, result['error'] if result else 'Inicie o servidor antes da verificação.')
+    return result
 
 
 @router.delete('/server')
 def stop():
-    global active_options
     with SERVER_LOCK:
-        for instance, worker in listeners.values():
-            instance.shutdown()
-            instance.server_close()
-            worker.join()
-        listeners.clear()
-        active_options = None
-        return server_status()
+        service_state.write(service_state.CONFIG, {**service_state.options(), 'enabled': False})
+        try:
+            service_state.command('stop')
+        except OSError:
+            # The service also watches the saved flag and exits after its current request.
+            pass
+        return {**service_state.options(), 'running': False, 'public_checks': []}

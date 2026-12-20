@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parent
 os.environ.setdefault('TRIBO_GOPHER_DATA', str(ROOT / '.gopher-data'))
 os.environ.setdefault('TRIBO_GOPHER_PUBLICATION', str(ROOT / 'gopher_root'))
+os.environ.setdefault('TRIBO_GOPHER_STANDALONE', '1')
 
 from servidor.gopher import router
 

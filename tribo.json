@@ -3,7 +3,7 @@
   "uuid": "1674dbeb-5680-4857-a502-a896ef9aea18",
   "id": "tribo-os--1674dbeb56804857a502a896ef9aea18",
   "nome": "Gopher Studio",
-  "versao": "0.1.3",
+  "versao": "0.1.4",
   "categoria": "Internet",
   "descricao": "Leia Gopher com prévia Markdown e publique seu próprio servidor.",
   "licenca": "BSD-2-Clause",
@@ -13,5 +13,5 @@
   "modulo": "servidor.gopher:router",
   "servicos": [],
   "dependencias": [],
-  "permissoes": ["network.client", "network.listen"]
+  "permissoes": ["network.client", "network.listen", "workspace.read"]
 }

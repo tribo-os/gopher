@@ -11,8 +11,11 @@ preserva o diretório, os favoritos e a publicação.
 
 Na aba **Servidor**, crie uma categoria e, se precisar, subpastas. Salve as páginas
 Markdown dentro delas. Cada pasta pode ter sua própria pasta **midia**. Use
-**Adicionar mídia** no editor para enviar um arquivo e inserir a referência
-relativa. As páginas e URLs existentes continuam disponíveis.
+**Adicionar mídia** para reutilizar um arquivo do **Gopher Workspace** ou
+selecionar um arquivo do **PC Workspace** pelo Saci. **Publicar cópia** grava
+uma cópia em **midia** e insere a referência relativa. O arquivo original
+permanece no Workspace privado. **Ver página publicada** abre a versão salva
+da página no leitor.
 
 **Iniciar servidor** usa a porta 7070 por padrão e permite acesso pela rede.
 Desmarque a opção de rede para escutar apenas no próprio computador. O painel
@@ -24,9 +27,10 @@ um endereço global e o firewall deve permitir a entrada.
 
 Leia o conteúdo salvo em **Leitor → Início → Minha publicação** ou pelo
 botão **Abrir no Leitor** na aba **Servidor**. Essa prévia também abre quando o
-serviço TCP está parado. O servidor funciona enquanto o processo do
-aplicativo está ativo. A configuração, as páginas e as mídias ficam no
-armazenamento local e podem ser usadas quando o serviço for iniciado de novo.
+serviço TCP está parado. No Tribo OS, **Iniciar servidor** registra um serviço
+sem privilégios e habilita o início junto com o sistema. O servidor continua
+ativo quando a janela fecha. **Parar servidor** também desativa o início
+automático.
 
 Imagens remotas usam a URL original ou o servidor da própria página Gopher
 quando a referência é relativa. O limite por mídia é de 24 MiB e o limite por imagem exibida é de
@@ -37,6 +41,6 @@ WebM e Ogg Theora.
 
 Com Python 3.12 ou superior, instale as dependências de requirements.txt e o
 Uvicorn. Execute python main.py e abra http://127.0.0.1:8000. A execução
-independente usa o conteúdo de gopher_root e guarda o cache em .gopher-data.
-O pacote da Loja usa o serviço de aplicativos do Tribo OS e o Monaco
-compartilhado, quando disponível.
+independente usa o conteúdo de gopher_root, guarda o cache em .gopher-data e
+inicia o servidor em processo separado da interface. O início junto com o
+sistema é integrado pelo pacote da Loja no Tribo OS.

@@ -2,11 +2,10 @@ import {renderMarkdown} from './markdown.js';
 
 const ID = 'tribo-os--1674dbeb56804857a502a896ef9aea18';
 const inTribo = /^\/(?:live\/)?apps?\//.test(location.pathname);
-const apiRoot = inTribo
-  ? (await import('/paje-ui/js/core/TriboOrigin.js')).apiUrl('/api/apps/' + ID)
-  : location.origin + '/api';
+const tribo = inTribo ? await import('/paje-ui/js/core/TriboOrigin.js') : null;
+const apiRoot = tribo ? tribo.apiUrl('/api/apps/' + ID) : location.origin + '/api';
 const $ = id => document.getElementById(id);
-const state = {servers: [], folder: '', editorFolder: null, history: [], position: -1, current: null, server: null};
+const state = {servers: [], folder: '', editorFolder: null, editorFile: null, history: [], position: -1, current: null, server: null};
 let reading = false;
 const typeLabels = {'0': 'Texto', '1': 'Pasta', '7': 'Busca', '9': 'Arquivo', I: 'Imagem', g: 'Imagem', ';': 'Vídeo', h: 'Web'};
 const localHash = '#publicacao=';
@@ -488,6 +487,8 @@ async function loadFolder(folder = state.folder) {
 function selectPage(folder, name, content) {
   state.editorFolder = folder;
   $('filename').value = name;
+  state.editorFile = name ? [folder, name].filter(Boolean).join('/') : null;
+  $('view-page').disabled = !state.editorFile;
   $('page-location').textContent = folder ? 'Pasta: ' + folder : 'Pasta: início da publicação';
   $('add-media').disabled = false;
   $('save-page').disabled = false;
@@ -496,7 +497,8 @@ function selectPage(folder, name, content) {
 
 function showServer(server) {
   state.server = server;
-  $('server-state').textContent = server.running ? 'Em execução' : 'Parado';
+  $('server-state').textContent = server.running ? 'Em execução · inicia com o sistema' :
+    server.error || (server.enabled ? 'Inicialização pendente' : 'Parado');
   $('server-addresses').hidden = !server.running;
   $('local-address').textContent = server.local_uri || '';
   $('lan-address-row').hidden = !server.lan_uris?.length;
@@ -516,7 +518,9 @@ function showServer(server) {
     row.append(element('dt', 'Internet · IPv' + version), description);
     $('external-addresses').append(row);
   }
-  $('server-toggle').textContent = server.running ? 'Parar servidor' : 'Iniciar servidor';
+  $('server-toggle').textContent = server.running ? 'Parar servidor' :
+    server.enabled && !server.error ? 'Cancelar início' : 'Iniciar servidor';
+  $('disable-service').hidden = !server.enabled || server.running || !server.error;
   $('port').value = server.port;
   $('lan').checked = server.lan;
   $('host').value = server.host;
@@ -526,14 +530,44 @@ function showServer(server) {
 }
 
 $('open-publication').onclick = () => openPublication();
+$('view-page').onclick = () => openPublication('/' + state.editorFile);
+$('disable-service').onclick = () => run($('disable-service'), 'Desativando o serviço…', async () => {
+  showServer(await request('/server', {method: 'DELETE'}));
+  notice('Inicialização automática desativada.');
+});
 $('lan').onchange = () => { $('host-field').hidden = !$('lan').checked; };
 $('server-form').onsubmit = event => {
   event.preventDefault();
   run($('server-toggle'), 'Aplicando configuração…', async () => {
     const running = state.server?.running;
     const options = {port: Number($('port').value), lan: $('lan').checked, host: $('host').value};
-    showServer(await request('/server', running ? {method: 'DELETE'} : {method: 'POST', body: options}));
-    notice(running ? 'Servidor parado.' : 'Servidor iniciado.');
+    if (running || state.server?.enabled && !state.server?.error) {
+      showServer(await request('/server', {method: 'DELETE'}));
+      notice('Servidor parado. A inicialização automática foi desativada.');
+      return;
+    }
+    showServer(await request('/server', {method: 'POST', body: options}));
+    if (tribo) {
+      const result = await fetch(tribo.apiUrl('/api/paje/app-services/gopher-studio/start'), {
+        method: 'POST', credentials: 'include',
+      });
+      if (!result.ok) {
+        const problem = await result.json().catch(() => ({}));
+        await request('/server', {method: 'DELETE'}).then(showServer);
+        throw Error(problem.detail || 'O Tribo OS não conseguiu iniciar o serviço.');
+      }
+    }
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const current = await request('/server');
+      showServer(current);
+      if (current.running) {
+        notice('Servidor iniciado. Ele continua rodando quando o Gopher Studio fecha.');
+        return;
+      }
+      if (current.error) throw Error(current.error);
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    throw Error('O serviço ainda não confirmou a inicialização.');
   });
 };
 $('check-external').onclick = () => run($('check-external'), 'Verificando a porta deste servidor em IPv4 e IPv6…', async () => {
@@ -579,6 +613,8 @@ $('page-form').onsubmit = event => {
     const filename = [state.editorFolder, file].filter(Boolean).join('/');
     await request('/publication/article', {method: 'POST', body: {filename, content: editorValue()}});
     $('filename').value = file;
+    state.editorFile = filename;
+    $('view-page').disabled = false;
     await loadFolder();
     notice('Página salva.');
   });
@@ -593,47 +629,170 @@ function encodeChunk(buffer) {
   return btoa(encoded);
 }
 
-let attachMedia = false;
-$('add-media').onclick = () => {
-  attachMedia = true;
-  $('media-file').click();
-};
-$('upload-media').onclick = () => {
-  attachMedia = false;
-  $('media-file').click();
+const supportedMedia = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|ogv)$/i;
+const PICKER = '/api/apps/service-workspace.files/seletor';
+const MAX_UPLOAD = 24 * 1048576;
+const SLICE = 2 * 1048576;
+let selection = null;
+let mediaContext;
+let sourceEpoch = 0;
+
+function insertMedia(path, folder) {
+  const root = folder ? folder.split('/') : [];
+  const target = path.split('/');
+  while (root.length && root[0] === target[0]) {
+    root.shift();
+    target.shift();
+  }
+  const reference = '../'.repeat(root.length) + encodePublicationPath(target.join('/'));
+  const label = path.split('/').at(-1).replaceAll('[', '').replaceAll(']', '');
+  setEditor(editorValue() + `\n\n![${label}](${reference})\n`);
+  notice('Referência inserida. Salve a página para publicar a alteração.');
+}
+
+async function uploadMedia(file, folder) {
+  if (!file.size || file.size > MAX_UPLOAD || !supportedMedia.test(file.name)) {
+    throw Error('Escolha uma imagem ou vídeo compatível de até 24 MiB.');
+  }
+  const id = crypto.randomUUID();
+  const filename = [folder, 'midia', file.name.replaceAll('\\', '_')].filter(Boolean).join('/');
+  const tree = await request('/publication/tree', {query: {folder}});
+  if (tree.media.some(item => item.selector.slice(1) === filename) &&
+      !confirm('Substituir a mídia que já está publicada com este nome?')) {
+    return null;
+  }
+  for (let offset = 0; offset < file.size; offset += SLICE) {
+    const data = encodeChunk(await file.slice(offset, offset + SLICE).arrayBuffer());
+    await request('/publication/upload', {method: 'POST', body: {
+      upload_id: id, filename, offset, total: file.size, data
+    }});
+  }
+  await loadFolder();
+  return filename;
+}
+
+async function workspaceRequest(path, suffix = '', query = {}) {
+  const url = tribo.apiUrl(PICKER + suffix + '?' + new URLSearchParams({path, ...query}));
+  const response = await fetch(url, {credentials: 'include', cache: 'no-store'});
+  if (!response.ok) throw Error('O Saci não conseguiu abrir esta pasta ou arquivo do PC Workspace.');
+  return response;
+}
+
+async function readWorkspaceFile(row) {
+  if (row.size <= 0 || row.size > MAX_UPLOAD) throw Error('Escolha mídia de até 24 MiB.');
+  const chunks = [];
+  let offset = 0;
+  while (offset < row.size) {
+    const response = await workspaceRequest(row.path, '/arquivo', {name: row.name, size: row.size, offset});
+    const chunk = await response.arrayBuffer();
+    if (!chunk.byteLength || offset + chunk.byteLength > row.size) throw Error('A leitura do arquivo foi interrompida.');
+    chunks.push(chunk);
+    offset += chunk.byteLength;
+  }
+  return new File(chunks, row.name, {type: row.type});
+}
+
+async function mediaSource(source, path = '') {
+  const epoch = ++sourceEpoch;
+  const rows = $('media-picker-items');
+  const crumb = $('media-path');
+  const pc = source === 'pc';
+  selection = null;
+  $('choose-media').disabled = true;
+  $('choose-media').textContent = pc ? 'Publicar cópia' : 'Inserir referência';
+  $('media-visibility').textContent = pc
+    ? 'O arquivo do PC permanece privado até você publicar uma cópia.'
+    : 'Escolha uma mídia que já pertence à publicação Gopher.';
+  for (const button of document.querySelectorAll('[data-media-source]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.mediaSource === source));
+  }
+  rows.replaceChildren();
+  crumb.replaceChildren();
+  $('media-status').textContent = 'Carregando…';
+  try {
+    const entries = pc ? await (await workspaceRequest(path)).json() : await request('/publication');
+    if (sourceEpoch !== epoch) return;
+    if (pc) {
+      const parts = path.split('/').filter(Boolean);
+      for (const [index, label] of ['PC Workspace', ...parts].entries()) {
+        const button = element('button', label);
+        button.type = 'button';
+        button.onclick = () => mediaSource('pc', parts.slice(0, index).join('/'));
+        crumb.append(button);
+      }
+    }
+    for (const entry of entries) {
+      if (!entry.folder && !supportedMedia.test(entry.name)) continue;
+      const item = element('li');
+      const button = element('button', entry.folder ? 'Pasta · ' + entry.name : entry.name);
+      button.type = 'button';
+      if (!entry.folder) button.setAttribute('aria-pressed', 'false');
+      button.onclick = () => {
+        if (entry.folder) return mediaSource('pc', [path, entry.name].filter(Boolean).join('/'));
+        selection = {...entry, path, source};
+        for (const other of rows.querySelectorAll('[aria-pressed]')) {
+          other.setAttribute('aria-pressed', String(other === button));
+        }
+        $('choose-media').disabled = false;
+      };
+      item.append(button);
+      rows.append(item);
+    }
+    $('media-status').textContent = rows.children.length ? '' : 'Nenhuma mídia nesta pasta.';
+  } catch (error) {
+    if (sourceEpoch === epoch) $('media-status').textContent = error.message;
+  }
+}
+
+function openMedia(attach) {
+  const folder = attach ? state.editorFolder : state.folder;
+  if (folder === null) return;
+  mediaContext = {attach, folder, page: state.editorFile};
+  if (!tribo) {
+    $('media-file').click();
+    return;
+  }
+  $('media-title').textContent = attach ? 'Adicionar mídia' : 'Publicar arquivo';
+  const gopherButton = document.querySelector('[data-media-source="gopher"]');
+  gopherButton.hidden = !attach;
+  $('media-dialog').showModal();
+  void mediaSource(attach ? 'gopher' : 'pc');
+}
+
+async function applyMedia(media, context) {
+  const filename = media instanceof File ? await uploadMedia(media, context.folder) : media;
+  if (!filename) return;
+  if (context.attach && state.editorFolder === context.folder && state.editorFile === context.page) {
+    insertMedia(filename, context.folder);
+  } else {
+    notice('Cópia publicada na pasta midia.');
+  }
+}
+
+$('add-media').onclick = () => openMedia(true);
+$('upload-media').onclick = () => openMedia(false);
+$('cancel-media').onclick = () => $('media-dialog').close();
+$('media-dialog').onclose = () => { sourceEpoch++; };
+for (const button of document.querySelectorAll('[data-media-source]')) {
+  button.onclick = () => mediaSource(button.dataset.mediaSource);
+}
+$('choose-media').onclick = async () => {
+  if (!selection) return;
+  const chosen = selection;
+  const context = mediaContext;
+  $('media-dialog').close();
+  await run($(context.attach ? 'add-media' : 'upload-media'),
+    chosen.source === 'pc' ? 'Copiando mídia para a publicação…' : 'Inserindo referência…', async () => {
+      const file = chosen.source === 'pc' ? await readWorkspaceFile(chosen) : chosen.name;
+      await applyMedia(file, context);
+    });
 };
 $('media-file').onchange = () => {
   const file = $('media-file').files[0];
   if (!file) return;
-  const attach = attachMedia;
-  const folder = attach ? state.editorFolder : state.folder;
-  const button = $(attach ? 'add-media' : 'upload-media');
-  run(button, 'Enviando mídia…', async () => {
-    if (folder === null) throw Error('Abra uma página para inserir mídia.');
-    if (file.size === 0 || file.size > 24 * 1048576) throw Error('Escolha uma imagem ou vídeo de até 24 MiB.');
-    const id = crypto.randomUUID();
-    const name = file.name.replaceAll('[', '_').replaceAll(']', '_').replaceAll('\\', '_');
-    const pageName = $('filename').value;
-    const filename = [folder, 'midia', name].filter(Boolean).join('/');
-    const tree = await request('/publication/tree', {query: {folder}});
-    if (tree.media.some(item => item.label === name) && !confirm('Substituir a mídia publicada com este nome?')) {
-      notice('Envio cancelado.');
-      return;
-    }
-    for (let offset = 0; offset < file.size; offset += 2 * 1048576) {
-      const buffer = await file.slice(offset, offset + 2 * 1048576).arrayBuffer();
-      await request('/publication/upload', {method: 'POST', body: {
-        upload_id: id, filename, offset, total: file.size, data: encodeChunk(buffer)
-      }});
-    }
-    if (attach && state.editorFolder === folder && $('filename').value === pageName) {
-      setEditor(editorValue() + `\n\n![${name}](midia/${encodePublicationPath(name)})\n`);
-      notice('Mídia adicionada. Salve a página para publicar a referência.');
-    } else {
-      notice('Mídia publicada na pasta midia.');
-    }
-    await loadFolder();
-  }).finally(() => { $('media-file').value = ''; });
+  const context = mediaContext;
+  run($(context.attach ? 'add-media' : 'upload-media'), 'Copiando mídia para a publicação…', () =>
+    applyMedia(file, context)).finally(() => { $('media-file').value = ''; });
 };
 
 function showMode(editing) {

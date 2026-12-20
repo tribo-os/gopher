@@ -63,9 +63,10 @@
         </div>
         <form id="server-form">
           <label>Porta <input id="port" type="number" min="1024" max="65535" required value="7070"></label>
-          <label class="check"><input id="lan" type="checkbox" checked> Disponível na rede</label>
-          <label id="host-field" hidden>Nome local opcional <input id="host" type="text" placeholder="meu-gopher.local" spellcheck="false"></label>
+          <label class="check"><input id="lan" type="checkbox" checked> Publicar na rede</label>
+          <label id="host-field" hidden>Endereço anunciado <input id="host" type="text" placeholder="Automático" spellcheck="false"></label>
           <button id="server-toggle" type="submit">Iniciar servidor</button>
+          <button id="disable-service" type="button" hidden>Desativar início automático</button>
         </form>
         <dl id="server-addresses" hidden>
           <div><dt>Neste computador</dt><dd><code id="local-address"></code></dd></div>
@@ -83,7 +84,7 @@
           <nav id="publication-path" aria-label="Pasta aberta"></nav>
           <button id="new-file" type="button" disabled>Nova página</button>
           <ul id="files"></ul>
-          <div class="heading"><h2>Mídia</h2><button id="make-media" type="button">Criar pasta de mídia</button><button id="upload-media" type="button">Enviar mídia</button></div>
+          <div class="heading"><h2>Mídia</h2><button id="make-media" type="button">Criar pasta de mídia</button><button id="upload-media" type="button">Publicar arquivo</button></div>
           <ul id="media-assets"></ul>
         </aside>
         <section class="surface editor-page">
@@ -93,6 +94,7 @@
               <input id="filename" maxlength="72" required spellcheck="false" placeholder="Nome da página">
               <button id="add-media" type="button" disabled>Adicionar mídia</button>
               <button id="save-page" disabled>Salvar página</button>
+              <button id="view-page" type="button" disabled>Ver página publicada</button>
               <input id="media-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,video/mp4,video/webm,video/ogg" hidden>
             </div>
             <p id="page-location" class="muted">Abra uma página ou crie uma dentro de uma categoria.</p>
@@ -112,6 +114,18 @@
       </div>
     </section>
   </main>
+  <dialog id="media-dialog" aria-labelledby="media-title">
+    <h2 id="media-title">Adicionar mídia</h2>
+    <nav id="media-sources" aria-label="Origem da mídia">
+      <button type="button" data-media-source="gopher" aria-pressed="true">Gopher Workspace</button>
+      <button type="button" data-media-source="pc" aria-pressed="false">PC Workspace</button>
+    </nav>
+    <p id="media-visibility" class="muted"></p>
+    <nav id="media-path" aria-label="Pasta do PC Workspace"></nav>
+    <ul id="media-picker-items"></ul>
+    <output id="media-status" role="status" aria-live="polite"></output>
+    <footer><button type="button" id="cancel-media">Cancelar</button><button type="button" id="choose-media" disabled>Inserir referência</button></footer>
+  </dialog>
   <dialog id="folder-dialog" aria-labelledby="folder-title">
     <form id="folder-form" method="dialog">
       <h2 id="folder-title">Nova categoria</h2>

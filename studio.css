@@ -66,6 +66,12 @@ main, footer { max-width: 1400px; margin: auto; padding: 1rem clamp(.8rem, 3vw, 
 dialog { max-width: min(27rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--panel); }
 dialog::backdrop { background: #080d0dbb; }
 #server-search-form, #folder-form { padding: .5rem; display: grid; gap: .65rem; }
+#media-dialog { width: min(36rem, calc(100vw - 2rem)); max-width: none; }
+#media-dialog nav, #media-dialog footer { display: flex; flex-wrap: wrap; gap: .5rem; }
+#media-dialog footer { justify-content: flex-end; padding: .65rem 0 0; }
+#media-sources, #media-path { margin-block: .7rem; }
+#media-picker-items { padding: 0; margin: .7rem 0; max-height: 46vh; overflow: auto; list-style: none; }
+#media-picker-items button { width: 100%; text-align: start; overflow-wrap: anywhere; margin-block: .12rem; }
 .markdown { overflow-wrap: anywhere; }
 .markdown > * { margin: .7rem 0; }
 .markdown img, .markdown video { max-width: 100%; max-height: 60vh; display: block; border-radius: 8px; }

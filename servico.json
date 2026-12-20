@@ -1,0 +1,8 @@
+{
+  "id": "gopher-studio",
+  "name": "Gopher Studio",
+  "description": "Servidor Gopher da publicação local",
+  "check_path": "/usr/tribo/apps/tribo-os--1674dbeb56804857a502a896ef9aea18/servidor/service.py",
+  "rc_name": "tribo_gopher_studio",
+  "start_exec": "/usr/sbin/chroot -u nobody -g nobody / /usr/local/bin/python3.12 -I -B /usr/tribo/apps/tribo-os--1674dbeb56804857a502a896ef9aea18/servidor/service.py"
+}

@@ -29,7 +29,7 @@ def routed_address(version):
 
 def https_read(url, timeout):
     opener = build_opener(ProxyHandler({}))
-    request = Request(url, headers={'User-Agent': 'Tribo-Gopher-Studio/0.1.3'})
+    request = Request(url, headers={'User-Agent': 'Tribo-Gopher-Studio/0.1.4'})
     with opener.open(request, timeout=timeout) as response:
         data = response.read(32769)
     if len(data) > 32768:
