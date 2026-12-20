@@ -633,6 +633,7 @@ const supportedMedia = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|ogv)$/i;
 const PICKER = '/api/apps/service-workspace.files/seletor';
 const MAX_UPLOAD = 24 * 1048576;
 const SLICE = 2 * 1048576;
+const workspaceLabels = new Map([['@remote', 'Discos remotos']]);
 let selection = null;
 let mediaContext;
 let sourceEpoch = 0;
@@ -672,9 +673,12 @@ async function uploadMedia(file, folder) {
 }
 
 async function workspaceRequest(path, suffix = '', query = {}) {
-  const url = tribo.apiUrl(PICKER + suffix + '?' + new URLSearchParams({path, ...query}));
+  const url = tribo.apiUrl(PICKER + suffix + '?' + new URLSearchParams({path, include_remote: 'true', ...query}));
   const response = await fetch(url, {credentials: 'include', cache: 'no-store'});
-  if (!response.ok) throw Error('O Saci não conseguiu abrir esta pasta ou arquivo do PC Workspace.');
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw Error(typeof problem?.detail === 'string' ? problem.detail : 'O Saci não conseguiu acessar o arquivo ou a pasta.');
+  }
   return response;
 }
 
@@ -701,7 +705,7 @@ async function mediaSource(source, path = '') {
   $('choose-media').disabled = true;
   $('choose-media').textContent = pc ? 'Publicar cópia' : 'Inserir referência';
   $('media-visibility').textContent = pc
-    ? 'O arquivo do PC permanece privado até você publicar uma cópia.'
+    ? 'Escolha um arquivo local ou de um disco remoto do Saci. Publicar cópia preserva o original na origem.'
     : 'Escolha uma mídia que já pertence à publicação Gopher.';
   for (const button of document.querySelectorAll('[data-media-source]')) {
     button.setAttribute('aria-pressed', String(button.dataset.mediaSource === source));
@@ -715,20 +719,27 @@ async function mediaSource(source, path = '') {
     if (pc) {
       const parts = path.split('/').filter(Boolean);
       for (const [index, label] of ['PC Workspace', ...parts].entries()) {
-        const button = element('button', label);
+        const location = parts.slice(0, index).join('/');
+        const button = element('button', workspaceLabels.get(location) || label);
         button.type = 'button';
-        button.onclick = () => mediaSource('pc', parts.slice(0, index).join('/'));
+        button.onclick = () => mediaSource('pc', location);
         crumb.append(button);
       }
     }
     for (const entry of entries) {
       if (!entry.folder && !supportedMedia.test(entry.name)) continue;
       const item = element('li');
-      const button = element('button', entry.folder ? 'Pasta · ' + entry.name : entry.name);
+      const label = entry.folder ? 'Pasta · ' + entry.name : entry.name;
+      const button = element('button', entry.connected === false ? label + ' · Reconecte no Saci' : label);
       button.type = 'button';
+      button.disabled = entry.connected === false;
       if (!entry.folder) button.setAttribute('aria-pressed', 'false');
       button.onclick = () => {
-        if (entry.folder) return mediaSource('pc', [path, entry.name].filter(Boolean).join('/'));
+        if (entry.folder) {
+          const next = entry.path || [path, entry.name].filter(Boolean).join('/');
+          workspaceLabels.set(next, entry.name);
+          return mediaSource('pc', next);
+        }
         selection = {...entry, path, source};
         for (const other of rows.querySelectorAll('[aria-pressed]')) {
           other.setAttribute('aria-pressed', String(other === button));

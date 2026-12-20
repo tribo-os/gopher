@@ -12,9 +12,10 @@ preserva o diretório, os favoritos e a publicação.
 Na aba **Servidor**, crie uma categoria e, se precisar, subpastas. Salve as páginas
 Markdown dentro delas. Cada pasta pode ter sua própria pasta **midia**. Use
 **Adicionar mídia** para reutilizar um arquivo do **Gopher Workspace** ou
-selecionar um arquivo do **PC Workspace** pelo Saci. **Publicar cópia** grava
-uma cópia em **midia** e insere a referência relativa. O arquivo original
-permanece no Workspace privado. **Ver página publicada** abre a versão salva
+selecionar um arquivo do **PC Workspace** pelo Saci. A opção **Discos remotos**
+lista as conexões cadastradas. Conecte o disco no Saci para abrir suas pastas.
+**Publicar cópia** grava uma cópia em **midia** e insere a referência relativa.
+O original permanece na origem. **Ver página publicada** abre a versão salva
 da página no leitor.
 
 **Iniciar servidor** usa a porta 7070 por padrão e permite acesso pela rede.
