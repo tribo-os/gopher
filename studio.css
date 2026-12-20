@@ -65,7 +65,7 @@ main, footer { max-width: 1400px; margin: auto; padding: 1rem clamp(.8rem, 3vw, 
 #menu-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 dialog { max-width: min(27rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--panel); }
 dialog::backdrop { background: #080d0dbb; }
-#server-search-form { padding: .5rem; display: grid; gap: .65rem; }
+#server-search-form, #folder-form { padding: .5rem; display: grid; gap: .65rem; }
 .markdown { overflow-wrap: anywhere; }
 .markdown > * { margin: .7rem 0; }
 .markdown img, .markdown video { max-width: 100%; max-height: 60vh; display: block; border-radius: 8px; }
@@ -77,9 +77,14 @@ dialog::backdrop { background: #080d0dbb; }
 #server-form label { display: flex; align-items: center; gap: .45rem; }
 #port { width: 6.6rem; }
 #server-state { color: var(--accent); overflow-wrap: anywhere; }
-#server-addresses { display: flex; flex-wrap: wrap; gap: .85rem 1.5rem; margin: .85rem 0 0; }
-#server-addresses dt { color: var(--muted); font-size: .82rem; }
-#server-addresses dd { margin: 0; overflow-wrap: anywhere; }
+#server-addresses, #external-addresses { display: flex; flex-wrap: wrap; gap: .85rem 1.5rem; margin: .85rem 0 0; }
+#server-addresses dt, #external-addresses dt, .muted { color: var(--muted); font-size: .82rem; }
+#server-addresses dd, #external-addresses dd { margin: 0; overflow-wrap: anywhere; }
+#lan-address code { display: block; }
+#external { border-top: 1px solid var(--line); padding-top: .75rem; margin-top: .85rem; }
+#external .muted, #page-location { margin-top: .45rem; }
+#publication-path { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .8rem; }
+#publication-path button { font-size: .8rem; padding: .25rem .5rem; overflow-wrap: anywhere; }
 .editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 1rem; gap: .9rem; }
 .editor-panel, .preview-panel { min-width: 0; }
 .editor-panel > label { display: block; font-weight: 700; margin-bottom: .35rem; }

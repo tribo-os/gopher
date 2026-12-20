@@ -9,6 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 import time
+import unicodedata
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -16,7 +17,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from servidor import protocol, storage
+from servidor import network, protocol, storage
 
 router = APIRouter()
 DIRECTORY_HOST = 'gopher.floodgap.com'
@@ -32,8 +33,11 @@ READ_LOCK = Lock()
 PUBLISH_LOCK = Lock()
 SERVER_LOCK = Lock()
 SLICE_SIZE = 2 * 1024 * 1024
-server = None
-server_thread = None
+listeners = {}
+active_options = None
+public_checks = []
+checked_at = 0
+MEDIA_FOLDER = 'midia'
 
 
 class Address(BaseModel):
@@ -62,8 +66,16 @@ class Article(BaseModel):
 
 class ServerOptions(BaseModel):
     port: int = Field(default=7070, ge=1024, le=65535)
-    lan: bool = False
+    lan: bool = True
     host: str = Field(default='', max_length=253)
+
+class Folder(BaseModel):
+    parent: str = Field(default='', max_length=160)
+    name: str = Field(min_length=1, max_length=72)
+
+
+class MediaFolder(BaseModel):
+    folder: str = Field(default='', max_length=160)
 
 
 class Upload(BaseModel):
@@ -254,6 +266,32 @@ def published_path(filename, extensions):
     return path
 
 
+def publication_folder(root, selector):
+    try:
+        folder = protocol.local_target(root, selector)
+    except (ValueError, OSError) as error:
+        raise HTTPException(400, 'Pasta fora da publicação.') from error
+    if not folder.is_dir() or MEDIA_FOLDER in (part.casefold() for part in folder.relative_to(root).parts):
+        raise HTTPException(404, 'Categoria ou subpasta não encontrada.')
+    return folder
+
+
+def category_name(name):
+    name = unicodedata.normalize('NFC', name.strip())
+    if (not name or len(name.encode()) > 96 or name.casefold() == MEDIA_FOLDER
+            or not all(char.isalnum() or char in ' _-' for char in name)):
+        raise HTTPException(400, 'Use letras, números, espaços, hífen ou sublinhado no nome da pasta.')
+    return name
+
+
+def ensure_media_folder(folder):
+    media = folder / MEDIA_FOLDER
+    if media.is_symlink() or (media.exists() and not media.is_dir()):
+        raise HTTPException(409, 'O nome midia já está em uso por outro arquivo.')
+    media.mkdir(exist_ok=True)
+    return media
+
+
 def replace_file(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
@@ -274,6 +312,47 @@ def list_publication():
             for path in sorted(root.rglob('*'))[:2000] if path.is_file() and not path.is_symlink()
             and path.resolve().is_relative_to(root)
             and not any(part.startswith('.') for part in path.relative_to(root).parts)]
+
+
+@router.get('/publication/tree')
+def publication_tree(folder: str = Query('', max_length=160)):
+    root = publication()
+    current = publication_folder(root, folder)
+    relative = current.relative_to(root)
+    entries = list(protocol.local_entries(root, current))
+    media = current / MEDIA_FOLDER
+    media_exists = media.is_dir() and not media.is_symlink()
+    return {'folder': relative.as_posix() if relative.parts else '',
+            'breadcrumbs': [{'name': part, 'path': Path(*relative.parts[:index + 1]).as_posix()}
+                            for index, part in enumerate(relative.parts)],
+            'items': [item for item in entries if Path(item['selector']).name != MEDIA_FOLDER],
+            'media_exists': media_exists,
+            'media': list(protocol.local_entries(root, media)) if media_exists else []}
+
+
+@router.post('/publication/folder')
+def create_category(request: Folder):
+    root = publication()
+    parent = publication_folder(root, request.parent)
+    created = parent / category_name(request.name)
+    relative = created.relative_to(root).as_posix()
+    if len(relative) > 160:
+        raise HTTPException(400, 'O caminho das pastas ficou longo demais.')
+    with PUBLISH_LOCK:
+        try:
+            created.mkdir()
+        except FileExistsError as error:
+            raise HTTPException(409, 'Já existe um item com esse nome nesta pasta.') from error
+    return {'folder': relative}
+
+
+@router.post('/publication/media-folder')
+def create_media_folder(request: MediaFolder):
+    root = publication()
+    folder = publication_folder(root, request.folder)
+    with PUBLISH_LOCK:
+        media = ensure_media_folder(folder)
+    return {'folder': media.relative_to(root).as_posix()}
 
 
 @router.get('/publication/browse')
@@ -312,13 +391,18 @@ def article(filename: str = Query(max_length=200)):
 
 @router.post('/publication/article')
 def save_article(request: Article):
+    root = publication()
     path = published_path(request.filename, protocol.TEXT_EXTENSIONS)
     data = request.content.encode()
     if len(data) > protocol.MAX_TEXT:
         raise HTTPException(413, 'A página excede o limite do editor.')
     with PUBLISH_LOCK:
+        if not path.is_file():
+            if path.parent == root or path.suffix.lower() != '.md':
+                raise HTTPException(400, 'Crie páginas Markdown dentro de uma categoria ou subpasta.')
+            publication_folder(root, path.parent.relative_to(root).as_posix())
         replace_file(path, data)
-    return {'filename': path.relative_to(publication()).as_posix()}
+    return {'filename': path.relative_to(root).as_posix()}
 
 
 @router.get('/publication/media')
@@ -335,7 +419,15 @@ def published_media(filename: str = Query(max_length=200), range_header: str | N
 
 @router.post('/publication/upload')
 def upload(request: Upload):
+    # Read paths of existing publications remain valid. New uploads have a fixed layout.
+    root = publication()
+    name = Path(request.filename)
+    if name.parent.name != MEDIA_FOLDER:
+        raise HTTPException(400, 'Use a pasta midia desta publicação.')
+    parent = publication_folder(root, name.parent.parent.as_posix())
     target = published_path(request.filename, protocol.MEDIA_TYPES)
+    if target.parent != parent / MEDIA_FOLDER:
+        raise HTTPException(400, 'A mídia precisa ficar na pasta midia da categoria.')
     try:
         data = base64.b64decode(request.data, validate=True)
     except (ValueError, binascii.Error) as error:
@@ -344,6 +436,7 @@ def upload(request: Upload):
     if not data or len(data) > SLICE_SIZE or end > request.total:
         raise HTTPException(400, 'Trecho do envio inválido.')
     with PUBLISH_LOCK:
+        ensure_media_folder(parent)
         uploads = storage.private_directory(storage.DATA_ROOT / 'envios')
         stage = uploads / str(request.upload_id)
         if request.offset == 0:
@@ -371,20 +464,25 @@ def upload(request: Upload):
                 replace_file(target, stage.read_bytes())
             finally:
                 stage.unlink(missing_ok=True)
-    return {'received': end, 'complete': end == request.total}
+    return {'received': end, 'complete': end == request.total,
+            'filename': target.relative_to(root).as_posix()}
 
 
 def server_status():
-    if server is None:
+    if not listeners:
         config = storage.DATA_ROOT / 'servidor.json'
-        options = json.loads(config.read_text()) if config.is_file() else {'port': 7070, 'lan': False, 'host': ''}
-        return {'running': False, **options}
-    return {'running': True, 'port': server.server_address[1], 'host': server.advertised,
-            'lan': server.server_address[0] == '0.0.0.0',
-            'uri': protocol.uri(server.advertised, server.server_address[1]),
-            'local_uri': protocol.uri('127.0.0.1', server.server_address[1]),
-            'lan_uri': protocol.uri(server.advertised, server.server_address[1])
-            if server.server_address[0] == '0.0.0.0' else None}
+        options = json.loads(config.read_text()) if config.is_file() else ServerOptions().model_dump()
+        return {'running': False, **options, 'public_checks': []}
+    port = active_options.port
+    local_ip = '127.0.0.1' if 4 in listeners else '::1'
+    v4 = network.routed_address(4) if active_options.lan and 4 in listeners else None
+    v6 = network.routed_address(6) if active_options.lan and 6 in listeners else None
+    lan_hosts = list(dict.fromkeys(str(host) for host in (active_options.host, v4, v6) if host and active_options.lan))
+    return {'running': True, **active_options.model_dump(),
+            'local_uri': protocol.uri(local_ip, port), 'lan_hosts': lan_hosts,
+            'lan_uris': [protocol.uri(host, port) for host in lan_hosts],
+            'ipv6_candidate': protocol.uri(str(v6), port) if v6 and protocol.public_address(v6) else None,
+            'public_checks': public_checks}
 
 
 @router.get('/server')
@@ -395,14 +493,14 @@ def status():
 
 @router.post('/server')
 def start(options: ServerOptions):
-    global server, server_thread
+    global active_options, checked_at
     with SERVER_LOCK:
-        if server is not None:
+        if listeners:
             raise HTTPException(409, 'Pare o servidor para mudar a configuração.')
-        host = options.host.strip().lower() if options.lan else '127.0.0.1'
-        if not host or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host):
-            raise HTTPException(400, 'Informe o IP ou nome IPv4 usado pelos clientes da rede.')
-        if options.lan:
+        host = options.host.strip().lower()
+        if options.lan and host:
+            if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host):
+                raise HTTPException(400, 'Informe um IPv4 privado ou nome .local.')
             try:
                 advertised = ipaddress.ip_address(host)
             except ValueError:
@@ -412,29 +510,69 @@ def start(options: ServerOptions):
                 if advertised.version != 4 or not advertised.is_private or advertised.is_loopback or advertised.is_unspecified:
                     raise HTTPException(400, 'Informe o IPv4 privado do servidor.')
         root = publication()
-        bind = '0.0.0.0' if options.lan else '127.0.0.1'
-        try:
-            instance = protocol.LocalServer(bind, options.port, root, host)
-        except OSError as error:
-            raise HTTPException(409, f'Não foi possível abrir a porta {options.port}. {error.strerror}') from error
+        options.host = host if options.lan else ''
+        binds = {4: '0.0.0.0' if options.lan else '127.0.0.1',
+                 6: '::' if options.lan else '::1'}
+        pending = {}
+        errors = []
+        for version, bind in binds.items():
+            try:
+                instance = protocol.LocalServer(bind, options.port, root, options.host, ipv6=version == 6)
+            except OSError as error:
+                errors.append(f'IPv{version}: {error.strerror or error}')
+                continue
+            pending[version] = (instance, Thread(target=instance.serve_forever, daemon=True))
+        if not pending:
+            raise HTTPException(409, f'Não foi possível abrir a porta {options.port}. ' + ' / '.join(errors))
+        started = set()
         try:
             replace_file(storage.DATA_ROOT / 'servidor.json', json.dumps(options.model_dump()).encode())
-            worker = Thread(target=instance.serve_forever, name='gopher-publicacao', daemon=True)
-            worker.start()
+            for version, (_, worker) in pending.items():
+                worker.start()
+                started.add(version)
         except BaseException:
-            instance.server_close()
+            for version, (instance, worker) in pending.items():
+                if version in started:
+                    instance.shutdown()
+                    worker.join()
+                instance.server_close()
             raise
-        server, server_thread = instance, worker
+        active_options = options
+        listeners.update(pending)
+        public_checks.clear()
+        checked_at = 0
+        return server_status()
+
+
+@router.post('/server/check')
+def check_server():
+    global checked_at, public_checks
+    with SERVER_LOCK:
+        if not listeners or not active_options.lan:
+            raise HTTPException(409, 'Inicie o servidor com acesso pela rede antes da verificação.')
+        if time.monotonic() - checked_at < 20:
+            return server_status()
+        checked_at = time.monotonic()
+        current = active_options
+        routes = {version: network.routed_address(version) for version in listeners}
+    results = network.check_external_port(current.port, routes)
+    with SERVER_LOCK:
+        if active_options is current:
+            public_checks = results
+            for result in public_checks:
+                if result['version'] == 4 and 4 in listeners:
+                    listeners[4][0].external_address = result.get('address') if result['state'] == 'open' else None
         return server_status()
 
 
 @router.delete('/server')
 def stop():
-    global server, server_thread
+    global active_options
     with SERVER_LOCK:
-        if server is not None:
-            server.shutdown()
-            server.server_close()
-            server_thread.join()
-            server = server_thread = None
+        for instance, worker in listeners.values():
+            instance.shutdown()
+            instance.server_close()
+            worker.join()
+        listeners.clear()
+        active_options = None
         return server_status()

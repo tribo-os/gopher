@@ -188,8 +188,9 @@ class LocalRequest(socketserver.StreamRequestHandler):
             selector = request.decode('utf-8').rstrip('\r\n')
             target = local_target(server.root, selector)
             if target.is_dir():
+                advertised = server.advertise(self.request.getsockname()[0], self.client_address[0])
                 self.wfile.write(wire_menu([
-                    '{type}{label}\t{selector}'.format(**item) + f'\t{server.advertised}\t{server.server_address[1]}'
+                    '{type}{label}\t{selector}'.format(**item) + f'\t{advertised}\t{server.server_address[1]}'
                     for item in local_entries(server.root, target)
                 ]))
             elif target.is_file():
@@ -215,11 +216,26 @@ class LocalServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, bind, port, root, advertised):
+    def __init__(self, bind, port, root, advertised, *, ipv6=False):
+        self.address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
         self.root = root
         self.advertised = advertised
+        self.external_address = None
         self.connections = BoundedSemaphore(12)
         super().__init__((bind, port), LocalRequest)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+    def advertise(self, local, peer):
+        local_address = ipaddress.ip_address(local)
+        if local_address.version == 6 or local_address.is_loopback or public_address(local_address):
+            return local
+        if public_address(ipaddress.ip_address(peer)) and self.external_address:
+            return self.external_address
+        return self.advertised or local
 
     def process_request(self, request, address):
         if not self.connections.acquire(blocking=False):

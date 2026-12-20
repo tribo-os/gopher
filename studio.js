@@ -6,7 +6,7 @@ const apiRoot = inTribo
   ? (await import('/paje-ui/js/core/TriboOrigin.js')).apiUrl('/api/apps/' + ID)
   : location.origin + '/api';
 const $ = id => document.getElementById(id);
-const state = {servers: [], files: [], history: [], position: -1, current: null, server: null};
+const state = {servers: [], folder: '', editorFolder: null, history: [], position: -1, current: null, server: null};
 let reading = false;
 const typeLabels = {'0': 'Texto', '1': 'Pasta', '7': 'Busca', '9': 'Arquivo', I: 'Imagem', g: 'Imagem', ';': 'Vídeo', h: 'Web'};
 const localHash = '#publicacao=';
@@ -91,10 +91,11 @@ function getMedia(value, publicationFolder = null) {
       return null;
     }
   }
-  if (publicationFolder !== null && !value.includes(':') && !value.startsWith('/')) {
+  if (publicationFolder !== null) {
     try {
-      const filename = publicationFolder + decodeURIComponent(value);
-      return {url: endpoint('/publication/media', {filename}), credentials: true, video: videoPattern.test(filename)};
+      const reference = publicationReference('/' + publicationFolder + '_pagina.md', value);
+      return reference ? {url: endpoint('/publication/media', {filename: reference.slice(1)}),
+        credentials: true, video: videoPattern.test(reference)} : null;
     } catch {
       return null;
     }
@@ -103,7 +104,7 @@ function getMedia(value, publicationFolder = null) {
     try {
       const {host, port, selector} = parseAddress(state.current);
       const base = new URL('https://gopher.invalid');
-      base.pathname = selector.startsWith('/') ? selector : '/' + selector;
+      base.pathname = encodePublicationPath(selector.startsWith('/') ? selector : '/' + selector);
       const path = decodeURIComponent(new URL(value, base).pathname);
       return {url: endpoint('/media', {host, port, selector: path}), credentials: true, video: videoPattern.test(path)};
     } catch {
@@ -304,9 +305,10 @@ async function navigate(value, title) {
   let address;
   try { address = parseAddress(value); }
   catch (error) { readerMessage(error.message); return; }
-  if (state.server?.running && address.port === state.server.port &&
-      (['127.0.0.1', 'localhost'].includes(address.host.toLowerCase()) ||
-       (state.server.lan && address.host.toLowerCase() === state.server.host))) {
+  if (state.server?.running && address.port === state.server.port && [
+    '127.0.0.1', '::1', 'localhost', ...state.server.lan_hosts,
+    ...state.server.public_checks.filter(check => check.state === 'open').map(check => check.address)
+  ].includes(address.host.toLowerCase().replace(/^\[|\]$/g, ''))) {
     return openPublication(address.selector || '/', value);
   }
   if (address.item_type === '7' && !address.selector.includes('	')) {
@@ -326,11 +328,12 @@ function openPublication(selector = '/', listedAddress = null) {
   return openPage('Abrindo minha publicação…', async () => {
     const response = await request('/publication/browse', {query: {selector}});
     const kind = response.kind === 'menu' ? '1' : response.kind === 'text' ? '0' : '9';
+    const localHost = state.server?.local_uri ? parseAddress(state.server.local_uri).host : '127.0.0.1';
     return {
       local: true, selector, host: 'Neste computador',
       title: selector === '/' ? 'Minha publicação' : selector.replace(/\/$/, '').split('/').at(-1),
       url: listedAddress || (state.server?.running
-        ? addressFor('127.0.0.1', state.server.port, kind, selector)
+        ? addressFor(localHost, state.server.port, kind, selector)
         : null),
       response,
     };
@@ -405,8 +408,7 @@ function setEditor(value) {
 function updatePreview() {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
-    const file = $('filename').value;
-    const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
+    const folder = state.editorFolder ? state.editorFolder + '/' : '';
     $('editor-preview').innerHTML = renderMarkdown(editorValue(), value => getMedia(value, folder));
   }, 180);
 }
@@ -434,29 +436,62 @@ function loadMonaco() {
   document.head.append(script);
 }
 
-function showFiles(files) {
-  state.files = files;
-  $('files').replaceChildren();
-  for (const file of files) {
-    const item = element('li');
-    const button = element('button', file.name);
+async function loadFolder(folder = state.folder) {
+  const tree = await request('/publication/tree', {query: {folder}});
+  state.folder = tree.folder;
+  $('new-folder').textContent = tree.folder ? 'Nova subpasta' : 'Nova categoria';
+  $('new-file').disabled = !tree.folder;
+  $('make-media').hidden = tree.media_exists;
+  $('publication-path').replaceChildren();
+  for (const crumb of [{name: 'Categorias', path: ''}, ...tree.breadcrumbs]) {
+    const button = element('button', crumb.name);
     button.type = 'button';
+    if (crumb.path === tree.folder) button.setAttribute('aria-current', 'location');
+    button.onclick = () => run(button, 'Abrindo pasta…', () => loadFolder(crumb.path));
+    $('publication-path').append(button);
+  }
+  $('files').replaceChildren();
+  for (const item of tree.items) {
+    const row = element('li');
+    const button = element('button');
+    button.type = 'button';
+    button.append(element('strong', item.label), element('small', typeLabels[item.type] || 'Arquivo'));
     button.onclick = () => run(button, 'Abrindo publicação…', async () => {
-      if (file.type === '0') {
-        const page = await request('/publication/article', {query: {filename: file.name}});
-        $('filename').value = file.name;
-        setEditor(page.content);
+      if (item.type === '1') {
+        await loadFolder(item.selector.slice(1));
+      } else if (item.type === '0') {
+        const page = await request('/publication/article', {query: {filename: item.selector.slice(1)}});
+        selectPage(tree.folder, item.label, page.content);
         notice('Página aberta.');
       } else {
-        const url = endpoint('/publication/media', {filename: file.name});
-        window.open(url, '_blank', 'noopener,noreferrer');
-        notice('Mídia aberta.');
+        openPublication(item.selector);
       }
     });
-    item.append(button);
-    $('files').append(item);
+    row.append(button);
+    $('files').append(row);
   }
-  if (!files.length) $('files').append(element('li', 'Nenhuma página publicada.'));
+  if (!tree.items.length) {
+    $('files').append(element('li', tree.folder ? 'Nenhuma página ou subpasta.' : 'Crie uma categoria para começar.'));
+  }
+  $('media-assets').replaceChildren();
+  for (const item of tree.media) {
+    const row = element('li');
+    const button = element('button', item.label);
+    button.type = 'button';
+    button.onclick = () => openPublication(item.selector);
+    row.append(button);
+    $('media-assets').append(row);
+  }
+  if (!tree.media.length) $('media-assets').append(element('li', 'Nenhuma mídia nesta pasta.'));
+}
+
+function selectPage(folder, name, content) {
+  state.editorFolder = folder;
+  $('filename').value = name;
+  $('page-location').textContent = folder ? 'Pasta: ' + folder : 'Pasta: início da publicação';
+  $('add-media').disabled = false;
+  $('save-page').disabled = false;
+  setEditor(content);
 }
 
 function showServer(server) {
@@ -464,14 +499,30 @@ function showServer(server) {
   $('server-state').textContent = server.running ? 'Em execução' : 'Parado';
   $('server-addresses').hidden = !server.running;
   $('local-address').textContent = server.local_uri || '';
-  $('lan-address-row').hidden = !server.lan_uri;
-  $('lan-address').textContent = server.lan_uri || '';
+  $('lan-address-row').hidden = !server.lan_uris?.length;
+  $('lan-address').replaceChildren(...(server.lan_uris || []).map(uri => element('code', uri)));
+  $('external').hidden = !server.running || !server.lan;
+  $('external-addresses').replaceChildren();
+  const states = {open: 'Porta TCP acessível', closed: 'Porta fechada', filtered: 'Porta filtrada',
+    'no-address': 'Sem endereço público disponível', unavailable: 'Verificação indisponível'};
+  const checks = new Map((server.public_checks || []).map(result => [result.version, result]));
+  for (const version of [4, 6]) {
+    const result = checks.get(version);
+    const row = element('div');
+    const address = result?.uri || (version === 6 ? server.ipv6_candidate : null);
+    const description = element('dd', states[result?.state] ||
+      (version === 6 && !address ? 'Sem IPv6 global detectado' : 'Porta externa ainda não verificada'));
+    if (address) description.append(element('br'), element('code', address));
+    row.append(element('dt', 'Internet · IPv' + version), description);
+    $('external-addresses').append(row);
+  }
   $('server-toggle').textContent = server.running ? 'Parar servidor' : 'Iniciar servidor';
   $('port').value = server.port;
   $('lan').checked = server.lan;
   $('host').value = server.host;
   $('host-field').hidden = !server.lan;
   for (const field of ['port', 'host', 'lan']) $(field).disabled = server.running;
+  $('check-external').disabled = !server.running || !server.lan;
 }
 
 $('open-publication').onclick = () => openPublication();
@@ -485,17 +536,50 @@ $('server-form').onsubmit = event => {
     notice(running ? 'Servidor parado.' : 'Servidor iniciado.');
   });
 };
+$('check-external').onclick = () => run($('check-external'), 'Verificando a porta deste servidor em IPv4 e IPv6…', async () => {
+  showServer(await request('/server/check', {method: 'POST'}));
+  notice('Resultado do acesso externo atualizado.');
+});
+$('new-folder').onclick = () => {
+  const dialog = $('folder-dialog');
+  $('folder-title').textContent = state.folder ? 'Nova subpasta' : 'Nova categoria';
+  $('folder-name').value = '';
+  dialog.returnValue = '';
+  dialog.showModal();
+  $('folder-name').focus();
+};
+$('cancel-folder').onclick = () => $('folder-dialog').close();
+$('folder-dialog').onclose = () => {
+  if ($('folder-dialog').returnValue !== 'create') return;
+  run($('new-folder'), 'Criando pasta…', async () => {
+    const {folder} = await request('/publication/folder', {method: 'POST',
+      body: {parent: state.folder, name: $('folder-name').value}});
+    await loadFolder(folder);
+    notice('Pasta criada.');
+  });
+};
+$('make-media').onclick = () => run($('make-media'), 'Criando pasta de mídia…', async () => {
+  await request('/publication/media-folder', {method: 'POST', body: {folder: state.folder}});
+  await loadFolder();
+  notice('Pasta midia criada.');
+});
 $('new-file').onclick = () => {
-  $('filename').value = '';
-  setEditor('# Minha página\n\n');
+  if (!state.folder) return;
+  selectPage(state.folder, '', '# Minha página\n\n');
   $('filename').focus();
   notice('Nova página.');
 };
 $('page-form').onsubmit = event => {
   event.preventDefault();
-  run($('page-form').querySelector('button:not([type])'), 'Salvando página…', async () => {
-    await request('/publication/article', {method: 'POST', body: {filename: $('filename').value.trim(), content: editorValue()}});
-    showFiles(await request('/publication'));
+  run($('save-page'), 'Salvando página…', async () => {
+    if (state.editorFolder === null) throw Error('Escolha uma categoria ou abra uma página.');
+    const name = $('filename').value.trim();
+    if (!name || /[/\\]/.test(name)) throw Error('Informe somente o nome da página.');
+    const file = /\.[^./]+$/.test(name) ? name : name + '.md';
+    const filename = [state.editorFolder, file].filter(Boolean).join('/');
+    await request('/publication/article', {method: 'POST', body: {filename, content: editorValue()}});
+    $('filename').value = file;
+    await loadFolder();
     notice('Página salva.');
   });
 };
@@ -509,18 +593,30 @@ function encodeChunk(buffer) {
   return btoa(encoded);
 }
 
-$('add-media').onclick = () => $('media-file').click();
+let attachMedia = false;
+$('add-media').onclick = () => {
+  attachMedia = true;
+  $('media-file').click();
+};
+$('upload-media').onclick = () => {
+  attachMedia = false;
+  $('media-file').click();
+};
 $('media-file').onchange = () => {
   const file = $('media-file').files[0];
   if (!file) return;
-  run($('add-media'), 'Enviando mídia…', async () => {
+  const attach = attachMedia;
+  const folder = attach ? state.editorFolder : state.folder;
+  const button = $(attach ? 'add-media' : 'upload-media');
+  run(button, 'Enviando mídia…', async () => {
+    if (folder === null) throw Error('Abra uma página para inserir mídia.');
     if (file.size === 0 || file.size > 24 * 1048576) throw Error('Escolha uma imagem ou vídeo de até 24 MiB.');
     const id = crypto.randomUUID();
-    const name = file.name.replace(/[\[\]\\]/g, '_');
-    const page = $('filename').value;
-    const folder = page.includes('/') ? page.slice(0, page.lastIndexOf('/') + 1) : '';
-    const filename = folder + name;
-    if (state.files.some(item => item.name === filename) && !confirm('Substituir a mídia publicada com este nome?')) {
+    const name = file.name.replaceAll('[', '_').replaceAll(']', '_').replaceAll('\\', '_');
+    const pageName = $('filename').value;
+    const filename = [folder, 'midia', name].filter(Boolean).join('/');
+    const tree = await request('/publication/tree', {query: {folder}});
+    if (tree.media.some(item => item.label === name) && !confirm('Substituir a mídia publicada com este nome?')) {
       notice('Envio cancelado.');
       return;
     }
@@ -530,10 +626,13 @@ $('media-file').onchange = () => {
         upload_id: id, filename, offset, total: file.size, data: encodeChunk(buffer)
       }});
     }
-    const reference = encodeURIComponent(name).replaceAll('(', '%28').replaceAll(')', '%29');
-    setEditor(editorValue() + `\n\n![${name}](${reference})\n`);
-    showFiles(await request('/publication'));
-    notice('Mídia adicionada. Salve a página para publicar a referência.');
+    if (attach && state.editorFolder === folder && $('filename').value === pageName) {
+      setEditor(editorValue() + `\n\n![${name}](midia/${encodePublicationPath(name)})\n`);
+      notice('Mídia adicionada. Salve a página para publicar a referência.');
+    } else {
+      notice('Mídia publicada na pasta midia.');
+    }
+    await loadFolder();
   }).finally(() => { $('media-file').value = ''; });
 };
 
@@ -552,7 +651,7 @@ for (const button of document.querySelectorAll('[data-mode]')) {
     if (editing) {
       loadMonaco();
       try {
-        await Promise.all([request('/server').then(showServer), request('/publication').then(showFiles)]);
+        await Promise.all([request('/server').then(showServer), loadFolder()]);
       } catch (error) { notice(error.message); }
     }
   };

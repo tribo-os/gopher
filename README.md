@@ -9,18 +9,27 @@ conteúdo por host, porta e seletor por 24 horas. Se o servidor estiver
 indisponível, a leitura pode aproveitar uma cópia anterior. Limpar o cache
 preserva o diretório, os favoritos e a publicação.
 
-Na aba **Servidor**, escreva uma página ou use **Adicionar mídia**, salve e
-inicie o serviço. A porta inicial é 7070 e o acesso inicial é pelo próprio
-computador. Para publicar na LAN, marque a opção e informe o IPv4 privado do
-computador ou seu nome .local. O painel mostra os endereços deste computador e
-da rede. Leia o conteúdo salvo em **Leitor → Início → Minha publicação** ou pelo
+Na aba **Servidor**, crie uma categoria e, se precisar, subpastas. Salve as páginas
+Markdown dentro delas. Cada pasta pode ter sua própria pasta **midia**. Use
+**Adicionar mídia** no editor para enviar um arquivo e inserir a referência
+relativa. As páginas e URLs existentes continuam disponíveis.
+
+**Iniciar servidor** usa a porta 7070 por padrão e permite acesso pela rede.
+Desmarque a opção de rede para escutar apenas no próprio computador. O painel
+mostra os endereços locais em IPv4 e IPv6 quando disponíveis. **Verificar acesso
+externo** usa o ipify para descobrir o IPv4 público e o MtrXTools para consultar
+somente a porta deste servidor. O resultado indica alcance TCP. No IPv4,
+redirecionamento de porta e NAT podem afetar o resultado. No IPv6, é necessário
+um endereço global e o firewall deve permitir a entrada.
+
+Leia o conteúdo salvo em **Leitor → Início → Minha publicação** ou pelo
 botão **Abrir no Leitor** na aba **Servidor**. Essa prévia também abre quando o
 serviço TCP está parado. O servidor funciona enquanto o processo do
 aplicativo está ativo. A configuração, as páginas e as mídias ficam no
 armazenamento local e podem ser usadas quando o serviço for iniciado de novo.
 
-O editor aceita Markdown e gera a referência da imagem ou do vídeo ao anexar
-um arquivo. O limite por mídia é de 24 MiB e o limite por imagem exibida é de
+Imagens remotas usam a URL original ou o servidor da própria página Gopher
+quando a referência é relativa. O limite por mídia é de 24 MiB e o limite por imagem exibida é de
 4 MiB. Os formatos habilitados para envio são PNG, JPEG, GIF, WebP, AVIF, MP4,
 WebM e Ogg Theora.
 
